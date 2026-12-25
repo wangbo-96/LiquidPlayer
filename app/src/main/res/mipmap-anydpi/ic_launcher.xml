@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- API 24-25 回退矢量圆角图标 -->
+    <path
+        android:fillColor="#FF16619C"
+        android:pathData="M12,4 L36,4 C40.42,4 44,7.58 44,12 L44,36 C44,40.42 40.42,44 36,44 L12,44 C7.58,44 4,40.42 4,36 L4,12 C4,7.58 7.58,4 12,4 Z" />
+    <path
+        android:fillAlpha="0.22"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M24,10 C31.73,10 38,16.27 38,24 C38,31.73 31.73,38 24,38 C16.27,38 10,31.73 10,24 C10,16.27 16.27,10 24,10 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M19.5,16.5 L32.5,24 L19.5,31.5 Z" />
+</vector>

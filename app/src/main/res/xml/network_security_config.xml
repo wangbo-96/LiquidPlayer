@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- DLNA 局域网设备描述 XML 与 UPnP SOAP 控制接口普遍运行在纯 HTTP 上，故允许明文请求 -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

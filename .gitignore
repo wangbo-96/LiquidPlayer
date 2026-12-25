@@ -1,0 +1,31 @@
+# 原版参考样本（严禁入库）
+base.apk
+*.apk
+*.aab
+
+# Gradle 构建与缓存产物
+.gradle/
+.kotlin/
+build/
+**/build/
+.gradletasknamecache
+gradle-app.setting
+!gradle/wrapper/gradle-wrapper.jar
+
+# 本地路径与签名密钥配置（严禁入库）
+local.properties
+signing.properties
+*.keystore
+*.jks
+
+# IDE 与系统临时文件
+*.iml
+/.idea/
+.vscode/
+captures/
+.cxx/
+release-dist/
+*.hprof
+*.log
+.DS_Store
+Thumbs.db

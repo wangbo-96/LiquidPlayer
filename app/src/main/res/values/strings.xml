@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App Identity -->
+    <string name="app_name">Liquid Player</string>
+    <string name="app_tagline">Refractive Liquid Glass Video Player</string>
+
+    <!-- Bottom Navigation Tabs -->
+    <string name="tab_videos">Videos</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Video Library Top Sections -->
+    <string name="section_all_videos">All Videos</string>
+    <string name="section_folders">Folders</string>
+    <string name="section_playlists">Playlists</string>
+
+    <!-- Common Actions -->
+    <string name="action_search">Search</string>
+    <string name="action_sort">Sort</string>
+    <string name="action_view_mode">View</string>
+    <string name="action_play">Play</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_restart">Start Over</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_save">Save</string>
+    <string name="action_discard">Discard</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_share">Share</string>
+    <string name="action_properties">Properties</string>
+    <string name="action_add_to_playlist">Add to Playlist</string>
+    <string name="action_create_playlist">New Playlist</string>
+    <string name="action_move_to_vault">Move to Private Vault</string>
+    <string name="action_hide_folder">Hide Folder</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_select_all">Select All</string>
+    <string name="action_close">Close</string>
+    <string name="action_back">Back</string>
+    <string name="action_grant_permission">Grant Permission</string>
+    <string name="action_open_settings">Open System Settings</string>
+
+    <!-- View Modes -->
+    <string name="view_mode_list">List</string>
+    <string name="view_mode_list_full_name">List (Full Name)</string>
+    <string name="view_mode_grid">Grid</string>
+    <string name="folder_mode_flat">Flat Folders</string>
+    <string name="folder_mode_tree">Directory Tree</string>
+
+    <!-- Sort Fields & Order -->
+    <string name="sort_by_name">Name</string>
+    <string name="sort_by_date_added">Date Added</string>
+    <string name="sort_by_date_modified">Date Modified</string>
+    <string name="sort_by_duration">Duration</string>
+    <string name="sort_by_size">File Size</string>
+    <string name="sort_by_resolution">Resolution</string>
+    <string name="sort_by_play_count">Play Count</string>
+    <string name="sort_by_last_played">Last Played</string>
+    <string name="sort_ascending">Ascending</string>
+    <string name="sort_descending">Descending</string>
+
+    <!-- Library UI States -->
+    <string name="search_videos_hint">Search videos, folders or playlists</string>
+    <string name="recent_played_title">Recently Played</string>
+    <string name="resume_last_video">Resume Last</string>
+    <string name="empty_videos_title">No Videos Found</string>
+    <string name="empty_videos_subtitle">Local videos will appear here once granted media access.</string>
+    <string name="empty_playlists_title">No Playlists Yet</string>
+    <string name="empty_playlists_subtitle">Create a playlist to organize your favorite videos.</string>
+    <string name="permission_video_title">Video Library Access Needed</string>
+    <string name="permission_video_desc">Allow Liquid Player to read local videos on your device for browsing and playback.</string>
+    <string name="permission_partial_banner">Partial video access is active. Grant full access to view all folders.</string>
+    <string name="video_count_format">%1$d videos</string>
+    <string name="playlist_name_hint">Enter playlist name</string>
+    <string name="rename_video_hint">Enter new file name</string>
+    <string name="delete_video_confirm_title">Delete Video</string>
+    <string name="delete_video_confirm_desc">This permanently removes the selected video from storage.</string>
+
+    <!-- Video Properties -->
+    <string name="prop_file_name">File Name</string>
+    <string name="prop_file_path">Location</string>
+    <string name="prop_file_size">Size</string>
+    <string name="prop_duration">Duration</string>
+    <string name="prop_resolution">Resolution</string>
+    <string name="prop_mime_type">Format</string>
+    <string name="prop_date_modified">Modified</string>
+    <string name="prop_video_codec">Video Codec</string>
+    <string name="prop_audio_codec">Audio Codec</string>
+    <string name="prop_bitrate">Bitrate</string>
+
+    <!-- Player Controls & HUD -->
+    <string name="player_decoder_hw">HW</string>
+    <string name="player_decoder_sw">SW</string>
+    <string name="player_decoder_hw_full">Hardware Decoder</string>
+    <string name="player_decoder_sw_full">Software Decoder (FFmpeg)</string>
+    <string name="player_speed">Speed</string>
+    <string name="player_speed_2x_holding">2.0x Speed</string>
+    <string name="player_aspect_fit">Fit</string>
+    <string name="player_aspect_fill">Fill</string>
+    <string name="player_aspect_stretch">Stretch</string>
+    <string name="player_aspect_original">Original</string>
+    <string name="player_mirror">Mirror</string>
+    <string name="player_zoom">Zoom</string>
+    <string name="player_lock">Lock Screen</string>
+    <string name="player_unlock">Unlock</string>
+    <string name="player_pip">Picture-in-Picture</string>
+    <string name="player_background_audio">Background Audio</string>
+    <string name="player_ab_repeat">A-B Repeat</string>
+    <string name="player_ab_set_a">Set Point A</string>
+    <string name="player_ab_set_b">Set Point B</string>
+    <string name="player_ab_clear">Clear A-B</string>
+    <string name="player_sleep_timer">Sleep Timer</string>
+    <string name="player_sleep_off">Off</string>
+    <string name="player_sleep_end_of_video">Stop after current video</string>
+    <string name="player_sleep_minutes_format">%1$d min</string>
+    <string name="player_screenshot">Screenshot</string>
+    <string name="player_screenshot_saved">Screenshot saved to Pictures/LiquidPlayer</string>
+    <string name="player_audio_tracks">Audio Tracks</string>
+    <string name="player_subtitles">Subtitles</string>
+    <string name="player_audio_fx">Audio Effects</string>
+    <string name="player_equalizer">Equalizer</string>
+    <string name="player_bass_boost">Bass Boost</string>
+    <string name="player_virtualizer">Surround Virtualizer</string>
+    <string name="player_dlna_cast">DLNA Cast</string>
+    <string name="player_resume_prompt_title">Resume Playback?</string>
+    <string name="player_resume_prompt_desc">Continue from %1$s or start from the beginning?</string>
+    <string name="player_notification_channel_name">Background Audio Playback</string>
+    <string name="player_notification_channel_desc">Controls for background video audio playback</string>
+    <string name="mini_player_background_label">Playing in background</string>
+
+    <!-- Subtitle Customization -->
+    <string name="subtitle_off">Off</string>
+    <string name="subtitle_import_external">Import Local Subtitle</string>
+    <string name="subtitle_style_title">Subtitle Style</string>
+    <string name="subtitle_sync_offset">Timing Sync (ms)</string>
+    <string name="subtitle_font_size">Font Size</string>
+    <string name="subtitle_text_color">Text Color</string>
+    <string name="subtitle_bold">Bold</string>
+    <string name="subtitle_import_font">Import Custom Font</string>
+    <string name="subtitle_alignment">Alignment</string>
+    <string name="subtitle_align_left">Left</string>
+    <string name="subtitle_align_center">Center</string>
+    <string name="subtitle_align_right">Right</string>
+    <string name="subtitle_stroke">Outline Stroke</string>
+    <string name="subtitle_shadow">Drop Shadow</string>
+    <string name="subtitle_background_color">Background Color</string>
+    <string name="subtitle_background_opacity">Background Opacity</string>
+    <string name="subtitle_background_radius">Corner Radius</string>
+    <string name="subtitle_drag_hint">Drag vertically to adjust subtitle position</string>
+    <string name="subtitle_unsaved_title">Unsaved Style Changes</string>
+    <string name="subtitle_unsaved_desc">Save your subtitle style changes before leaving?</string>
+
+    <!-- Private Vault -->
+    <string name="vault_title">Private Vault</string>
+    <string name="vault_setup_pin_title">Set Vault PIN</string>
+    <string name="vault_setup_pin_desc">Enter a 4 to 6 digit PIN to protect private videos.</string>
+    <string name="vault_confirm_pin_title">Confirm Vault PIN</string>
+    <string name="vault_enter_pin_title">Unlock Private Vault</string>
+    <string name="vault_change_pin">Change Vault PIN</string>
+    <string name="vault_pin_mismatch">PINs do not match. Please try again.</string>
+    <string name="vault_pin_incorrect">Incorrect PIN</string>
+    <string name="vault_biometric_title">Unlock Private Vault</string>
+    <string name="vault_biometric_subtitle">Verify with fingerprint or face</string>
+    <string name="vault_biometric_fallback">Use PIN</string>
+    <string name="vault_uninstall_warning">Encrypted videos are stored inside app private storage. Uninstalling Liquid Player will erase them permanently. Export them back to your gallery before uninstalling.</string>
+    <string name="vault_export_to_gallery">Export to Gallery</string>
+    <string name="vault_delete_permanently">Delete Permanently</string>
+    <string name="vault_empty_title">Vault is Empty</string>
+    <string name="vault_empty_subtitle">Move videos from the library to encrypt and hide them here.</string>
+    <string name="vault_hidden_entry_hint">Long-press the top \"Videos\" title to open the hidden Private Vault.</string>
+
+    <!-- DLNA Wireless Cast -->
+    <string name="dlna_title">DLNA Wireless Cast</string>
+    <string name="dlna_scanning">Searching LAN devices…</string>
+    <string name="dlna_rescan">Rescan</string>
+    <string name="dlna_no_devices">No DLNA TVs or boxes found on the current Wi-Fi network.</string>
+    <string name="dlna_connected_to">Casting to %1$s</string>
+    <string name="dlna_disconnect">Stop Casting</string>
+    <string name="dlna_volume">TV Volume</string>
+
+    <!-- Settings Categories & Items -->
+    <string name="settings_section_appearance">Appearance &amp; Liquid Glass</string>
+    <string name="settings_dark_mode">Theme Mode</string>
+    <string name="settings_dark_mode_system">Follow System</string>
+    <string name="settings_dark_mode_light">Light</string>
+    <string name="settings_dark_mode_dark">Dark</string>
+    <string name="settings_glass_tier">Liquid Glass Quality</string>
+    <string name="settings_glass_auto">Auto</string>
+    <string name="settings_glass_full">Full Refraction</string>
+    <string name="settings_glass_lightweight">Lightweight</string>
+    <string name="settings_glass_off">Off</string>
+    <string name="settings_custom_wallpaper">Custom Wallpaper</string>
+    <string name="settings_clear_wallpaper">Reset Default Wallpaper</string>
+
+    <string name="settings_section_playback">Playback</string>
+    <string name="settings_default_decoder">Default Decoder</string>
+    <string name="settings_resume_strategy">Resume Strategy</string>
+    <string name="settings_resume_ask">Ask Each Time</string>
+    <string name="settings_resume_auto">Always Resume</string>
+    <string name="settings_resume_restart">Always Start Over</string>
+    <string name="settings_auto_pip">Auto Picture-in-Picture</string>
+    <string name="settings_remember_speed">Remember Playback Speed</string>
+    <string name="settings_remember_brightness">Remember Brightness</string>
+    <string name="settings_remember_aspect">Remember Aspect Ratio</string>
+    <string name="settings_remember_background">Remember Background Play</string>
+    <string name="settings_player_power_save_surface">Power-Saving Video Surface</string>
+    <string name="settings_topbar_clock">Show Clock in Player</string>
+    <string name="settings_topbar_battery">Show Battery in Player</string>
+    <string name="settings_topbar_remaining">Show Remaining Time</string>
+    <string name="settings_screenshot_naming">Screenshot Naming</string>
+    <string name="settings_screenshot_name_time">System Timestamp</string>
+    <string name="settings_screenshot_name_video">Video Name + Timestamp</string>
+    <string name="settings_screenshot_format">Screenshot Format</string>
+
+    <string name="settings_section_gestures">Gestures</string>
+    <string name="settings_gesture_brightness">Left Swipe Brightness</string>
+    <string name="settings_gesture_volume">Right Swipe Volume</string>
+    <string name="settings_gesture_seek">Horizontal Swipe Seek</string>
+    <string name="settings_gesture_double_tap_play">Double-Tap Play / Pause</string>
+    <string name="settings_gesture_double_tap_seek">Edge Double-Tap Seek</string>
+    <string name="settings_gesture_long_press_2x">Long-Press 2x Speed</string>
+    <string name="settings_gesture_pinch_zoom">Pinch to Zoom &amp; Pan</string>
+    <string name="settings_seek_step">Seek Step (Seconds)</string>
+
+    <string name="settings_section_library">Media Library</string>
+    <string name="settings_blacklist_folders">Hidden Folders</string>
+    <string name="settings_show_hidden_files">Scan Hidden &amp; .nomedia Folders</string>
+
+    <string name="settings_section_vault">Private Vault</string>
+    <string name="settings_hide_vault_entry">Hide Home Vault Icon</string>
+    <string name="settings_hide_vault_entry_desc">When hidden, long-press the \"Videos\" header to unlock the vault.</string>
+
+    <string name="settings_section_about">About</string>
+    <string name="settings_version">Version</string>
+</resources>

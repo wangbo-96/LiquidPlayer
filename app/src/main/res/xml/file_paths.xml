@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 外部存储视频文件共享路径 -->
+    <external-path
+        name="external_storage"
+        path="." />
+    <!-- 应用专属外部文件目录（如导出的截图与共享缓存） -->
+    <external-files-path
+        name="external_app_files"
+        path="." />
+    <!-- 应用私有缓存目录 -->
+    <cache-path
+        name="cache"
+        path="." />
+    <external-cache-path
+        name="external_cache"
+        path="." />
+</paths>

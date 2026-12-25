@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 液态玻璃圆润水滴棱镜外轮廓 -->
+    <path
+        android:fillAlpha="0.24"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,22 C71.67,22 86,36.33 86,54 C86,71.67 71.67,86 54,86 C36.33,86 22,71.67 22,54 C22,36.33 36.33,22 54,22 Z"
+        android:strokeWidth="2.4"
+        android:strokeAlpha="0.88"
+        android:strokeColor="#FFE6FAFF" />
+    <!-- 玻璃内圈上缘高光弧 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,45 C35,33 46,27 59,28"
+        android:strokeWidth="2.6"
+        android:strokeAlpha="0.72"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- 居中晶莹圆角播放三角 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M45.5,39.8 C45.5,37.4 48.1,35.9 50.2,37.1 L69.8,48.6 C71.9,49.8 71.9,52.8 69.8,54.0 L50.2,65.5 C48.1,66.7 45.5,65.2 45.5,62.8 Z" />
+</vector>
