@@ -153,7 +153,7 @@
     <!-- Private Vault -->
     <string name="vault_title">Private Vault</string>
     <string name="vault_setup_pin_title">Set Vault PIN</string>
-    <string name="vault_setup_pin_desc">Enter a 4 to 6 digit PIN to protect private videos.</string>
+    <string name="vault_setup_pin_desc">Enter a 4-digit PIN to protect private videos.</string>
     <string name="vault_confirm_pin_title">Confirm Vault PIN</string>
     <string name="vault_enter_pin_title">Unlock Private Vault</string>
     <string name="vault_change_pin">Change Vault PIN</string>

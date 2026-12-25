@@ -254,17 +254,17 @@ class VaultCipherTest {
     }
 
     @Test
-    fun `VaultPinHasher 校验 4-6 位格式且 PBKDF2WithHmacSHA256 与回退实现逐字节一致`() {
+    fun `VaultPinHasher 校验 4 位格式且 PBKDF2WithHmacSHA256 与回退实现逐字节一致`() {
         assertFalse(VaultPinHasher.isValidPinFormat("123"))
         assertTrue(VaultPinHasher.isValidPinFormat("1234"))
-        assertTrue(VaultPinHasher.isValidPinFormat("123456"))
-        assertFalse(VaultPinHasher.isValidPinFormat("1234567"))
+        assertFalse(VaultPinHasher.isValidPinFormat("12345"))
+        assertFalse(VaultPinHasher.isValidPinFormat("123456"))
         assertFalse(VaultPinHasher.isValidPinFormat("12a4"))
 
         val salt = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
-        val primaryHash = VaultPinHasher.derivePinHash("246810", salt, iterations = 2_000)
+        val primaryHash = VaultPinHasher.derivePinHash("2468", salt, iterations = 2_000)
         val fallbackHash = VaultPinHasher.derivePbkdf2HmacSha256Fallback(
-            password = "246810".toByteArray(Charsets.UTF_8),
+            password = "2468".toByteArray(Charsets.UTF_8),
             salt = salt,
             iterations = 2_000,
         )
@@ -272,7 +272,7 @@ class VaultCipherTest {
         assertArrayEquals(primaryHash, fallbackHash)
         assertTrue(VaultPinHasher.constantTimeEquals(primaryHash, fallbackHash))
 
-        val wrongHash = VaultPinHasher.derivePinHash("246811", salt, iterations = 2_000)
+        val wrongHash = VaultPinHasher.derivePinHash("2469", salt, iterations = 2_000)
         assertFalse(VaultPinHasher.constantTimeEquals(primaryHash, wrongHash))
     }
 

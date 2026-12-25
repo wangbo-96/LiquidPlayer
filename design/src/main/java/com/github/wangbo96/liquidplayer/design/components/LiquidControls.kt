@@ -35,7 +35,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ContentPaste
+import com.github.wangbo96.liquidplayer.design.icons.rounded.ContentPaste
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -384,6 +385,7 @@ fun LiquidGlassSlider(
     bufferedFraction: Float? = null,
     markerFractions: List<Float> = emptyList(),
     enabled: Boolean = true,
+    isExternallyDragging: Boolean = false,
     trackHeight: Dp = 6.dp,
     thumbSize: Dp = 18.dp,
     forceDarkGlass: Boolean = false,
@@ -400,7 +402,7 @@ fun LiquidGlassSlider(
 
     var isDragging by remember { mutableStateOf(false) }
     val thumbScale by animateFloatAsState(
-        targetValue = if (isDragging && enabled) 1.24f else 1f,
+        targetValue = if ((isDragging || isExternallyDragging) && enabled) 1.24f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 560f),
         label = "liquid_slider_thumb_scale",
     )
@@ -441,11 +443,13 @@ fun LiquidGlassSlider(
                             val change = event.changes.firstOrNull { it.id == down.id }
                                 ?: event.changes.firstOrNull()
                                 ?: break
-                            if (change.changedToUpIgnoreConsumed()) {
+                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
                                 break
                             }
                             change.consume()
-                            emitAt(change.position.x)
+                            if (change.positionChanged()) {
+                                emitAt(change.position.x)
+                            }
                         }
                     } finally {
                         isDragging = false

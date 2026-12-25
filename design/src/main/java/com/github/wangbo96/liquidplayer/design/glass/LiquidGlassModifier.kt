@@ -119,7 +119,7 @@ object LiquidGlassSpecs {
         shadowAlpha = 0.08f,
     )
 
-    /** 悬浮圆形按钮、快捷续播按钮与胶囊操作按钮 */
+    /** 悬浮圆形按钮与胶囊操作按钮 */
     val FloatingButton = LiquidGlassSpec(
         refractionHeight = 12.dp,
         refractionAmount = 26.dp,

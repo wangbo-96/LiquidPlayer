@@ -7,7 +7,7 @@ import androidx.room.PrimaryKey
 /**
  * 播放历史与断点进度表（PlayHistory）。
  * 记录每个视频的毫秒级续播位置、播放次数、记忆倍速及音轨/外挂字幕选择，
- * 供“最近播放”横栏、悬浮续播按钮与断点续播三态策略使用。
+ * 供“最近播放”横栏与断点续播三态策略使用。
  */
 @Entity(
     tableName = "PlayHistory",

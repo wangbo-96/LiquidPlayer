@@ -84,9 +84,6 @@ interface PlayHistoryDao {
     @Query("SELECT * FROM PlayHistory ORDER BY lastPlayedAtMs DESC LIMIT :limit")
     fun observeRecent(limit: Int): Flow<List<PlayHistoryEntity>>
 
-    @Query("SELECT * FROM PlayHistory ORDER BY lastPlayedAtMs DESC LIMIT 1")
-    fun observeLatest(): Flow<PlayHistoryEntity?>
-
     @Query("SELECT * FROM PlayHistory WHERE mediaKey = :mediaKey LIMIT 1")
     suspend fun getByKey(mediaKey: String): PlayHistoryEntity?
 
@@ -225,11 +222,23 @@ interface VaultVideoDao {
     @Query("SELECT * FROM VaultVideo WHERE vaultId IN (:vaultIds)")
     suspend fun getByIds(vaultIds: List<String>): List<VaultVideoEntity>
 
+    @Query("SELECT * FROM VaultVideo WHERE folderId IN (:folderIds) ORDER BY importedAtMs DESC")
+    suspend fun getByFolderIds(folderIds: List<String>): List<VaultVideoEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(video: VaultVideoEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(videos: List<VaultVideoEntity>)
+
+    @Query(
+        """
+        UPDATE VaultVideo
+        SET folderId = :targetFolderId
+        WHERE vaultId IN (:vaultIds)
+        """
+    )
+    suspend fun updateFolderForVideos(vaultIds: List<String>, targetFolderId: String?): Int
 
     @Query(
         """
@@ -248,4 +257,77 @@ interface VaultVideoDao {
 
     @Query("SELECT COUNT(*) FROM VaultVideo")
     suspend fun count(): Int
+}
+
+/**
+ * 私密视频保险箱文件夹（VaultFolder）数据访问对象。
+ * 支持创建、重命名、移动以及原子化的“仅删除文件夹并保留视频”操作。
+ */
+@Dao
+interface VaultFolderDao {
+    @Query("SELECT * FROM VaultFolder ORDER BY name COLLATE NOCASE ASC, createdAtMs ASC")
+    fun observeAll(): Flow<List<VaultFolderEntity>>
+
+    @Query("SELECT * FROM VaultFolder ORDER BY name COLLATE NOCASE ASC, createdAtMs ASC")
+    suspend fun getAll(): List<VaultFolderEntity>
+
+    @Query("SELECT * FROM VaultFolder WHERE folderId = :folderId LIMIT 1")
+    suspend fun getById(folderId: String): VaultFolderEntity?
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM VaultFolder
+        WHERE ((:parentFolderId IS NULL AND parentFolderId IS NULL) OR parentFolderId = :parentFolderId)
+          AND LOWER(TRIM(name)) = LOWER(TRIM(:name))
+          AND folderId != :excludeFolderId
+        """
+    )
+    suspend fun countSiblingWithName(
+        parentFolderId: String?,
+        name: String,
+        excludeFolderId: String = ""
+    ): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(folder: VaultFolderEntity)
+
+    @Query("UPDATE VaultFolder SET name = :newName, updatedAtMs = :updatedAtMs WHERE folderId = :folderId")
+    suspend fun rename(folderId: String, newName: String, updatedAtMs: Long)
+
+    @Query("UPDATE VaultFolder SET parentFolderId = :newParentFolderId, updatedAtMs = :updatedAtMs WHERE folderId = :folderId")
+    suspend fun moveFolder(folderId: String, newParentFolderId: String?, updatedAtMs: Long)
+
+    @Query("UPDATE VaultFolder SET parentFolderId = :newParentFolderId, updatedAtMs = :updatedAtMs WHERE parentFolderId = :oldParentFolderId")
+    suspend fun reparentChildFolders(oldParentFolderId: String, newParentFolderId: String?, updatedAtMs: Long)
+
+    @Query("UPDATE VaultVideo SET folderId = :targetFolderId WHERE folderId = :oldFolderId")
+    suspend fun reparentVideosInFolder(oldFolderId: String, targetFolderId: String?)
+
+    @Query("DELETE FROM VaultFolder WHERE folderId = :folderId")
+    suspend fun deleteById(folderId: String)
+
+    @Query("DELETE FROM VaultFolder WHERE folderId IN (:folderIds)")
+    suspend fun deleteByIds(folderIds: List<String>)
+
+    /**
+     * 原子化删除文件夹但安全保留全部内容：
+     * 先将该文件夹下的直接子文件夹与视频全部上移至上级目录（或根目录），再删除该文件夹记录。
+     */
+    @Transaction
+    suspend fun deleteFolderAndReparentContents(
+        folderId: String,
+        targetParentId: String?,
+        updatedAtMs: Long
+    ) {
+        reparentChildFolders(
+            oldParentFolderId = folderId,
+            newParentFolderId = targetParentId,
+            updatedAtMs = updatedAtMs
+        )
+        reparentVideosInFolder(
+            oldFolderId = folderId,
+            targetFolderId = targetParentId
+        )
+        deleteById(folderId)
+    }
 }

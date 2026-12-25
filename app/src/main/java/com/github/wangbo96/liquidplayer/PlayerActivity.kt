@@ -248,6 +248,10 @@ class PlayerActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
+        val controller = container.playerSessionStore.getControllerOrNull()
+        if (controller?.state?.value?.isScrubbing == true) {
+            controller.endScrubbing(commit = true)
+        }
         persistProgressSyncAsync(incrementPlayCount = false)
     }
 
@@ -370,18 +374,40 @@ class PlayerActivity : FragmentActivity() {
             }
         }
 
-        // 播放期间每 5 秒落盘一次断点进度
+        // 播放期间每 5 秒落盘一次断点进度（拖动预览期间跳过，避免把中间预览时间频繁写库）
         LaunchedEffect(playerState.currentItem?.id, playerState.isPlaying) {
             if (!playerState.isPlaying || playerState.currentItem == null) return@LaunchedEffect
             while (isActive) {
                 delay(5_000L)
-                persistCurrentProgress(controller, incrementPlayCount = false)
+                if (!controller.state.value.isScrubbing) {
+                    persistCurrentProgress(controller, incrementPlayCount = false)
+                }
             }
         }
 
+        // 持续拖拽调节进度（横滑手势或底部进度条）/亮度/音量/缩放或长按倍速期间暂停控制栏自动隐藏，避免拖动中途进度条消失
+        val isGestureAdjusting = playerState.isScrubbing ||
+            gestureState.indicator is GestureIndicator.SeekPreview ||
+            gestureState.indicator is GestureIndicator.Brightness ||
+            gestureState.indicator is GestureIndicator.Volume ||
+            gestureState.indicator is GestureIndicator.ZoomLevel ||
+            gestureState.indicator is GestureIndicator.LongPressSpeed
+
         // 控制浮层无操作 4 秒后自动隐藏
-        LaunchedEffect(controlsVisible, interactionNonce, playerState.isPlaying, showSubtitleStyleSheet, showDlnaSheet) {
-            if (!controlsVisible || !playerState.isPlaying || showSubtitleStyleSheet || showDlnaSheet) {
+        LaunchedEffect(
+            controlsVisible,
+            interactionNonce,
+            playerState.isPlaying,
+            showSubtitleStyleSheet,
+            showDlnaSheet,
+            isGestureAdjusting,
+        ) {
+            if (!controlsVisible ||
+                !playerState.isPlaying ||
+                showSubtitleStyleSheet ||
+                showDlnaSheet ||
+                isGestureAdjusting
+            ) {
                 return@LaunchedEffect
             }
             delay(4_000L)
@@ -556,6 +582,20 @@ class PlayerActivity : FragmentActivity() {
 
                 override fun onSeekTo(positionMs: Long) {
                     controller.seekTo(positionMs)
+                    interactionNonce++
+                }
+
+                override fun onSeekScrubStart() {
+                    controller.beginScrubbing()
+                    interactionNonce++
+                }
+
+                override fun onSeekScrubUpdate(positionMs: Long) {
+                    controller.scrubTo(positionMs)
+                }
+
+                override fun onSeekScrubEnd(positionMs: Long, commit: Boolean) {
+                    controller.endScrubbing(targetPositionMs = positionMs, commit = commit)
                     interactionNonce++
                 }
 
@@ -737,6 +777,17 @@ class PlayerActivity : FragmentActivity() {
                                 controller.seekTo(targetMs)
                                 interactionNonce++
                             },
+                            onScrubStart = {
+                                controller.beginScrubbing()
+                                interactionNonce++
+                            },
+                            onScrubUpdate = { targetMs ->
+                                controller.scrubTo(targetMs)
+                            },
+                            onScrubEnd = { targetMs, commit ->
+                                controller.endScrubbing(targetPositionMs = targetMs, commit = commit)
+                                interactionNonce++
+                            },
                             onSeekRelative = { deltaMs ->
                                 controller.seekBy(deltaMs)
                                 interactionNonce++
@@ -787,6 +838,9 @@ class PlayerActivity : FragmentActivity() {
                                 finish()
                             },
                             onToggleScreenLock = {
+                                if (controller.state.value.isScrubbing) {
+                                    controller.endScrubbing(commit = true)
+                                }
                                 val locked = gestureController.toggleLocked()
                                 controlsVisible = !locked
                                 interactionNonce++
@@ -1284,130 +1338,158 @@ private suspend fun PointerInputScope.detectPlayerGestures(
         var longPressTriggered = false
         var singleDragStarted = false
 
-        while (true) {
-            val remainingToLongPress = if (!movedBeyondSlop && !multiTouchUsed && !longPressTriggered) {
-                (longPressTimeoutMs - (System.currentTimeMillis() - downTimeMs)).coerceAtLeast(1L)
-            } else {
-                Long.MAX_VALUE
-            }
+        try {
+            while (true) {
+                val remainingToLongPress = if (!movedBeyondSlop && !multiTouchUsed && !longPressTriggered) {
+                    (longPressTimeoutMs - (System.currentTimeMillis() - downTimeMs)).coerceAtLeast(1L)
+                } else {
+                    Long.MAX_VALUE
+                }
 
-            val event = if (remainingToLongPress < Long.MAX_VALUE) {
-                withTimeoutOrNull(remainingToLongPress) { awaitPointerEvent() }
-            } else {
-                awaitPointerEvent()
-            }
+                val event = if (remainingToLongPress < Long.MAX_VALUE) {
+                    withTimeoutOrNull(remainingToLongPress) { awaitPointerEvent() }
+                } else {
+                    awaitPointerEvent()
+                }
 
-            // 达到长按阈值且手指未移动：触发按住 2x 临时倍速
-            if (event == null) {
-                longPressTriggered = true
-                pendingSingleTapActive = false
-                gestureController.onLongPressStart(callbacks)
-                continue
-            }
+                // 达到长按阈值且手指未移动：触发按住 2x 临时倍速
+                if (event == null) {
+                    longPressTriggered = true
+                    pendingSingleTapActive = false
+                    gestureController.onLongPressStart(callbacks)
+                    continue
+                }
 
-            val pressedPointers = event.changes.filter { it.pressed }
+                val pressedPointers = event.changes.filter { it.pressed }
 
-            // 全部手指离开屏幕
-            if (pressedPointers.isEmpty()) {
-                when {
-                    longPressTriggered -> gestureController.onLongPressEnd(callbacks)
-                    multiTouchUsed -> gestureController.onPinchEnd()
-                    singleDragStarted -> gestureController.onDragEnd(commitSeek = true, callbacks = callbacks)
-                    !movedBeyondSlop -> {
-                        val upTimeMs = System.currentTimeMillis()
-                        val withinDoubleTapWindow = pendingSingleTapActive &&
-                            (upTimeMs - lastTapTimeMs) <= doubleTapTimeoutMs &&
-                            hypot(
-                                (startPos.x - lastTapX).toDouble(),
-                                (startPos.y - lastTapY).toDouble(),
-                            ) <= touchSlopPx * 4.5f
+                // 全部手指离开屏幕
+                if (pressedPointers.isEmpty()) {
+                    when {
+                        longPressTriggered -> {
+                            longPressTriggered = false
+                            gestureController.onLongPressEnd(callbacks)
+                        }
+                        multiTouchUsed -> {
+                            multiTouchUsed = false
+                            gestureController.onPinchEnd()
+                        }
+                        singleDragStarted -> {
+                            singleDragStarted = false
+                            gestureController.onDragEnd(commitSeek = true, callbacks = callbacks)
+                        }
+                        !movedBeyondSlop -> {
+                            val upTimeMs = System.currentTimeMillis()
+                            val withinDoubleTapWindow = pendingSingleTapActive &&
+                                (upTimeMs - lastTapTimeMs) <= doubleTapTimeoutMs &&
+                                hypot(
+                                    (startPos.x - lastTapX).toDouble(),
+                                    (startPos.y - lastTapY).toDouble(),
+                                ) <= touchSlopPx * 4.5f
 
-                        if (withinDoubleTapWindow) {
-                            pendingSingleTapActive = false
-                            lastTapTimeMs = 0L
-                            gestureController.onDoubleTap(
-                                tapX = startPos.x,
-                                viewportWidth = width,
-                                callbacks = callbacks,
-                            )
-                        } else {
-                            pendingSingleTapActive = true
-                            lastTapTimeMs = upTimeMs
-                            lastTapX = startPos.x
-                            lastTapY = startPos.y
-                            gestureController.onSingleTap(callbacks)
+                            if (withinDoubleTapWindow) {
+                                pendingSingleTapActive = false
+                                lastTapTimeMs = 0L
+                                gestureController.onDoubleTap(
+                                    tapX = startPos.x,
+                                    viewportWidth = width,
+                                    callbacks = callbacks,
+                                )
+                            } else {
+                                pendingSingleTapActive = true
+                                lastTapTimeMs = upTimeMs
+                                lastTapX = startPos.x
+                                lastTapY = startPos.y
+                                gestureController.onSingleTap(callbacks)
+                            }
                         }
                     }
+                    break
                 }
-                break
-            }
 
-            // 双指及以上：进入双指缩放与平移模式
-            if (pressedPointers.size >= 2) {
-                if (longPressTriggered) {
-                    gestureController.onLongPressEnd(callbacks)
-                    longPressTriggered = false
-                }
-                if (singleDragStarted) {
-                    gestureController.onDragEnd(commitSeek = false, callbacks = callbacks)
-                    singleDragStarted = false
-                }
-                multiTouchUsed = true
-                movedBeyondSlop = true
-                pendingSingleTapActive = false
+                // 双指及以上：进入双指缩放与平移模式
+                if (pressedPointers.size >= 2) {
+                    if (longPressTriggered) {
+                        longPressTriggered = false
+                        gestureController.onLongPressEnd(callbacks)
+                    }
+                    if (singleDragStarted) {
+                        singleDragStarted = false
+                        gestureController.onDragEnd(commitSeek = false, callbacks = callbacks)
+                    }
+                    multiTouchUsed = true
+                    movedBeyondSlop = true
+                    pendingSingleTapActive = false
 
-                val zoom = event.calculateZoom()
-                val pan = event.calculatePan()
-                if (abs(zoom - 1f) > 0.001f || abs(pan.x) > 0.1f || abs(pan.y) > 0.1f) {
-                    gestureController.onPinchZoomAndPan(
-                        zoomFactor = zoom,
-                        panX = pan.x,
-                        panY = pan.y,
-                        viewportWidth = width,
+                    val zoom = event.calculateZoom()
+                    val pan = event.calculatePan()
+                    if (abs(zoom - 1f) > 0.001f || abs(pan.x) > 0.1f || abs(pan.y) > 0.1f) {
+                        gestureController.onPinchZoomAndPan(
+                            zoomFactor = zoom,
+                            panX = pan.x,
+                            panY = pan.y,
+                            viewportWidth = width,
+                            viewportHeight = height,
+                        )
+                        event.changes.forEach { change ->
+                            if (change.positionChanged()) change.consume()
+                        }
+                    }
+                    continue
+                }
+
+                // 长按 2x 生效期间保持倍速，忽略小幅手抖直至松手
+                if (longPressTriggered || multiTouchUsed) {
+                    continue
+                }
+
+                // 单指滑动处理（亮度 / 音量 / 进度气泡）
+                val activeChange = pressedPointers.first()
+                val delta = activeChange.position - activeChange.previousPosition
+                val distFromStart = hypot(
+                    (activeChange.position.x - startPos.x).toDouble(),
+                    (activeChange.position.y - startPos.y).toDouble(),
+                ).toFloat()
+
+                val justStartedDrag = !movedBeyondSlop && distFromStart >= touchSlopPx
+                if (justStartedDrag) {
+                    movedBeyondSlop = true
+                    pendingSingleTapActive = false
+                    singleDragStarted = true
+                    gestureController.onDragStart(
+                        startX = startPos.x,
+                        startY = startPos.y,
                         viewportHeight = height,
+                        callbacks = callbacks,
                     )
-                    event.changes.forEach { change ->
-                        if (change.positionChanged()) change.consume()
+                }
+
+                if (singleDragStarted) {
+                    // 首帧直接传入相对落点的总位移，避免在状态机内部再等第二个 touchSlop 导致起滑迟滞
+                    val updateDeltaX = if (justStartedDrag) activeChange.position.x - startPos.x else delta.x
+                    val updateDeltaY = if (justStartedDrag) activeChange.position.y - startPos.y else delta.y
+                    if (abs(updateDeltaX) > 0f || abs(updateDeltaY) > 0f) {
+                        gestureController.onDragUpdate(
+                            deltaX = updateDeltaX,
+                            deltaY = updateDeltaY,
+                            viewportWidth = width,
+                            viewportHeight = height,
+                            touchSlopPx = touchSlopPx,
+                            callbacks = callbacks,
+                        )
+                        activeChange.consume()
                     }
                 }
-                continue
             }
-
-            // 长按 2x 生效期间保持倍速，忽略小幅手抖直至松手
-            if (longPressTriggered || multiTouchUsed) {
-                continue
+        } finally {
+            // 手势协程因旋转屏幕或页面退场被取消时，强制收尾避免遗留在拖动预览或长按倍速状态
+            if (longPressTriggered) {
+                gestureController.onLongPressEnd(callbacks)
             }
-
-            // 单指滑动处理（亮度 / 音量 / 进度气泡）
-            val activeChange = pressedPointers.first()
-            val delta = activeChange.position - activeChange.previousPosition
-            val distFromStart = hypot(
-                (activeChange.position.x - startPos.x).toDouble(),
-                (activeChange.position.y - startPos.y).toDouble(),
-            ).toFloat()
-
-            if (!movedBeyondSlop && distFromStart >= touchSlopPx) {
-                movedBeyondSlop = true
-                pendingSingleTapActive = false
-                singleDragStarted = true
-                gestureController.onDragStart(
-                    startX = startPos.x,
-                    startY = startPos.y,
-                    viewportHeight = height,
-                    callbacks = callbacks,
-                )
+            if (singleDragStarted) {
+                gestureController.onDragEnd(commitSeek = true, callbacks = callbacks)
             }
-
-            if (singleDragStarted && (abs(delta.x) > 0f || abs(delta.y) > 0f)) {
-                gestureController.onDragUpdate(
-                    deltaX = delta.x,
-                    deltaY = delta.y,
-                    viewportWidth = width,
-                    viewportHeight = height,
-                    touchSlopPx = touchSlopPx,
-                    callbacks = callbacks,
-                )
-                activeChange.consume()
+            if (multiTouchUsed) {
+                gestureController.onPinchEnd()
             }
         }
     }

@@ -39,9 +39,13 @@ import com.github.wangbo96.liquidplayer.data.media.MediaFileOperationResult
 import com.github.wangbo96.liquidplayer.data.media.VideoItem
 import com.github.wangbo96.liquidplayer.data.media.VideoLibraryRepository
 import com.github.wangbo96.liquidplayer.data.prefs.PlayerPreferences
+import com.github.wangbo96.liquidplayer.design.components.LiquidAlertResult
+import com.github.wangbo96.liquidplayer.design.components.LiquidModalHostState
+import com.github.wangbo96.liquidplayer.design.components.LiquidProgressState
 import com.github.wangbo96.liquidplayer.design.components.LiquidToastDuration
 import com.github.wangbo96.liquidplayer.design.components.rememberLiquidModalHostState
 import com.github.wangbo96.liquidplayer.design.components.rememberLiquidToastHostState
+import com.github.wangbo96.liquidplayer.design.model.formatFileSize
 import com.github.wangbo96.liquidplayer.design.model.FolderViewMode
 import com.github.wangbo96.liquidplayer.design.model.MainTab
 import com.github.wangbo96.liquidplayer.design.model.VaultVideoUi
@@ -84,18 +88,27 @@ import com.github.wangbo96.liquidplayer.ui.toUiPlaylist
 import com.github.wangbo96.liquidplayer.ui.toUiRecentPlay
 import com.github.wangbo96.liquidplayer.ui.toUiSortDirection
 import com.github.wangbo96.liquidplayer.ui.toUiSortField
+import com.github.wangbo96.liquidplayer.ui.toUiVaultFolder
 import com.github.wangbo96.liquidplayer.ui.toUiVaultVideo
 import com.github.wangbo96.liquidplayer.ui.toUiVideoItem
 import com.github.wangbo96.liquidplayer.ui.toUiViewMode
+import com.github.wangbo96.liquidplayer.update.AppUpdateInfo
+import com.github.wangbo96.liquidplayer.update.AppUpdater
+import com.github.wangbo96.liquidplayer.update.UpdateCheckResult
+import com.github.wangbo96.liquidplayer.update.UpdateVerificationException
 import com.github.wangbo96.liquidplayer.vault.BiometricAuthResult
 import com.github.wangbo96.liquidplayer.vault.BiometricAvailability
 import com.github.wangbo96.liquidplayer.vault.VaultCryptoStorage
+import com.github.wangbo96.liquidplayer.vault.VaultFolderTreeHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Liquid Player 主界面 Activity（继承 FragmentActivity 以支持 BiometricPrompt 指纹/面容解锁）：
@@ -110,6 +123,24 @@ class MainActivity : FragmentActivity() {
     private val hasStoragePermissionState = mutableStateOf(false)
     private val isPartialPermissionState = mutableStateOf(false)
     private val isScanningState = mutableStateOf(false)
+    private val isCheckingUpdateState = mutableStateOf(false)
+    private var hasAutoCheckedUpdateThisSession = false
+    private var pendingInstallApkFile: File? = null
+
+    private val unknownSourcesSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val apkFile = pendingInstallApkFile
+        pendingInstallApkFile = null
+        if (apkFile == null || !apkFile.isFile) {
+            return@registerForActivityResult
+        }
+        if (AppUpdater.canInstallPackages(this)) {
+            launchSystemApkInstaller(apkFile)
+        } else {
+            onToastRequested?.invoke("未授予“安装未知应用”权限，已取消安装")
+        }
+    }
 
     // 分区存储系统确认弹窗（删除/重命名/移入保险箱后删除公开原文件）的回调上下文
     private var pendingDeleteMediaKeys: List<String> = emptyList()
@@ -261,10 +292,6 @@ class MainActivity : FragmentActivity() {
             container.videoLibraryRepository.observeRecentPlays(limit = 20)
         }.collectAsState(initial = emptyList())
 
-        val latestResume by remember {
-            container.videoLibraryRepository.observeLatestResumeCandidate()
-        }.collectAsState(initial = null)
-
         val playlistSummaries by remember {
             container.videoLibraryRepository.observePlaylists()
         }.collectAsState(initial = emptyList())
@@ -282,6 +309,10 @@ class MainActivity : FragmentActivity() {
             container.database.vaultVideoDao().observeAll()
         }.collectAsState(initial = emptyList())
 
+        val vaultFolderEntities by remember {
+            container.database.vaultFolderDao().observeAll()
+        }.collectAsState(initial = emptyList())
+
         val backgroundPlayback by container.playerSessionStore.backgroundState.collectAsState()
         val dlnaSession by container.dlnaCastManager.sessionState.collectAsState()
 
@@ -290,9 +321,12 @@ class MainActivity : FragmentActivity() {
         var vaultMode by remember { mutableStateOf(VaultScreenMode.VerifyPin) }
         var vaultErrorMessage by remember { mutableStateOf<String?>(null) }
         var isVaultBusy by remember { mutableStateOf(false) }
+        var isVaultPinChecking by remember { mutableStateOf(false) }
         var vaultBusyMessage by remember { mutableStateOf<String?>(null) }
         var hasVaultPin by remember { mutableStateOf(container.vaultAuthManager.isPinSet()) }
         var pendingMoveToVaultAfterPin by remember { mutableStateOf<VideoItem?>(null) }
+        var currentVaultFolderId by remember { mutableStateOf<String?>(null) }
+        var pendingVaultImportFolderId by remember { mutableStateOf<String?>(null) }
 
         // 首页 DLNA 投屏抽屉状态
         var dlnaTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
@@ -361,9 +395,11 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        // 绑定从系统文件选择器批量导入视频至保险箱的回调
+        // 绑定从系统文件选择器批量导入视频至保险箱的回调（自动导入用户点击 + 所在的当前保险箱文件夹）
         DisposableEffect(Unit) {
             onVaultImportRequested = { uris ->
+                val targetFolderId = pendingVaultImportFolderId
+                pendingVaultImportFolderId = null
                 coroutineScope.launch {
                     isVaultBusy = true
                     vaultBusyMessage = "正在流式加密 ${uris.size} 个视频…"
@@ -375,6 +411,7 @@ class MainActivity : FragmentActivity() {
                                 displayName = displayName,
                                 originalRelativePath = "Movies/LiquidPlayer",
                                 durationMs = 0L,
+                                targetFolderId = targetFolderId,
                             )
                         }
                         val batch = container.vaultCryptoStorage.importVideosToVault(requests)
@@ -446,6 +483,8 @@ class MainActivity : FragmentActivity() {
             // 先同步挂载防截屏标记，确保保险箱首帧渲染前即已受 FLAG_SECURE 保护
             applyWindowSecureFlag(true)
             vaultErrorMessage = null
+            currentVaultFolderId = null
+            pendingVaultImportFolderId = null
             val pinExists = container.vaultAuthManager.isPinSet()
             hasVaultPin = pinExists
             vaultMode = when {
@@ -463,6 +502,8 @@ class MainActivity : FragmentActivity() {
             isVaultVisible = false
             vaultErrorMessage = null
             pendingMoveToVaultAfterPin = null
+            currentVaultFolderId = null
+            pendingVaultImportFolderId = null
             applyWindowSecureFlag(false)
         }
 
@@ -531,25 +572,260 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        val lastPlayedVideoUi = remember(latestResume, uiVideoByKey) {
-            latestResume?.let { history ->
-                history.toUiRecentPlay(uiVideoByKey[history.mediaKey]).video
+        val effectiveVaultFolderId = remember(vaultFolderEntities, currentVaultFolderId) {
+            VaultFolderTreeHelper.resolveEffectiveFolderId(vaultFolderEntities, currentVaultFolderId)
+        }
+        LaunchedEffect(effectiveVaultFolderId, currentVaultFolderId) {
+            if (currentVaultFolderId != null && effectiveVaultFolderId == null) {
+                currentVaultFolderId = null
             }
         }
 
-        val uiVaultVideos = remember(vaultEntities) {
-            vaultEntities.map { it.toUiVaultVideo(container.vaultCryptoStorage) }
+        val vaultFolderMetrics = remember(vaultFolderEntities, vaultEntities) {
+            VaultFolderTreeHelper.buildFolderMetrics(vaultFolderEntities, vaultEntities)
+        }
+
+        val vaultBreadcrumbEntities = remember(vaultFolderEntities, effectiveVaultFolderId) {
+            VaultFolderTreeHelper.buildBreadcrumbs(vaultFolderEntities, effectiveVaultFolderId)
+        }
+        val currentVaultFolderEntity = vaultBreadcrumbEntities.lastOrNull()
+        val vaultBreadcrumbsUi = remember(vaultBreadcrumbEntities) {
+            vaultBreadcrumbEntities.map { it.folderId to it.name }
+        }
+
+        val uiCurrentVaultFolders = remember(vaultFolderEntities, effectiveVaultFolderId, vaultFolderMetrics) {
+            VaultFolderTreeHelper.listDirectChildFolders(vaultFolderEntities, effectiveVaultFolderId)
+                .map { folder ->
+                    folder.toUiVaultFolder(
+                        metrics = vaultFolderMetrics[folder.folderId],
+                        storage = container.vaultCryptoStorage,
+                    )
+                }
+        }
+
+        val uiAllVaultFolders = remember(vaultFolderEntities, vaultFolderMetrics) {
+            VaultFolderTreeHelper.buildIndentedFolderOptions(vaultFolderEntities)
+                .map { option ->
+                    option.folder.toUiVaultFolder(
+                        metrics = vaultFolderMetrics[option.folder.folderId],
+                        storage = container.vaultCryptoStorage,
+                        depth = option.depth,
+                    )
+                }
+        }
+
+        val uiCurrentVaultVideos = remember(vaultFolderEntities, vaultEntities, effectiveVaultFolderId) {
+            VaultFolderTreeHelper.listDirectVideos(
+                folders = vaultFolderEntities,
+                videos = vaultEntities,
+                currentFolderId = effectiveVaultFolderId,
+            ).map { it.toUiVaultVideo(container.vaultCryptoStorage) }
         }
 
         val biometricAvailable = remember {
             container.vaultAuthManager.checkBiometricAvailability() == BiometricAvailability.AVAILABLE
         }
 
-        val settingsUi = remember(prefs, hasVaultPin, biometricAvailable) {
+        // 启动时清理旧更新缓存，并按 24 小时节流执行一次静默自动检查更新
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) {
+                AppUpdater.cleanupOldApks(this@MainActivity)
+            }
+        }
+
+        val isCheckingUpdate = isCheckingUpdateState.value
+
+        suspend fun installDownloadedApk(apkFile: File) {
+            if (!AppUpdater.canInstallPackages(this@MainActivity)) {
+                val result = modalHostState.showAlert(
+                    title = "需要安装权限",
+                    message = "为了完成应用内自动更新，请前往系统设置开启“允许安装来自此来源的应用”。",
+                    confirmLabel = "去设置",
+                    dismissLabel = "取消",
+                )
+                if (result != LiquidAlertResult.Confirmed) {
+                    return
+                }
+                pendingInstallApkFile = apkFile
+                runCatching {
+                    unknownSourcesSettingsLauncher.launch(
+                        AppUpdater.createUnknownSourcesSettingsIntent(this@MainActivity)
+                    )
+                }.onFailure {
+                    pendingInstallApkFile = null
+                    toastHostState.enqueue("无法打开系统安装权限设置页")
+                }
+                return
+            }
+            launchSystemApkInstaller(apkFile)
+        }
+
+        suspend fun promptAndInstallUpdate(info: AppUpdateInfo) {
+            val detailBuilder = StringBuilder()
+            if (info.apkSize > 0L) {
+                detailBuilder.append("安装包大小：${formatFileSize(info.apkSize)}\n\n")
+            }
+            detailBuilder.append(info.releaseNotes.ifBlank { "发现新版本，建议立即更新以获取最新功能与体验优化。" })
+
+            val action = modalHostState.showAlert(
+                title = "发现新版本 v${info.versionName}",
+                message = detailBuilder.toString(),
+                confirmLabel = "立即更新",
+                dismissLabel = "稍后再说",
+                neutralLabel = "忽略此版本",
+            )
+            when (action) {
+                LiquidAlertResult.Neutral -> {
+                    container.preferencesRepository.setIgnoredUpdateVersionCode(info.versionCode)
+                    toastHostState.enqueue("已忽略版本 v${info.versionName}")
+                    return
+                }
+                LiquidAlertResult.Confirmed -> {
+                    container.preferencesRepository.setIgnoredUpdateVersionCode(0)
+                }
+                else -> return
+            }
+
+            val userCancelled = AtomicBoolean(false)
+            var downloadJob: Job? = null
+            var downloadedFile: File? = null
+            var downloadError: Exception? = null
+
+            try {
+                modalHostState.withProgress(
+                    initialState = LiquidProgressState(
+                        title = "正在下载更新 v${info.versionName}",
+                        message = "正在连接下载服务器…",
+                        progress = null,
+                        cancellable = true,
+                        cancelLabel = "取消",
+                    ),
+                    onCancel = {
+                        userCancelled.set(true)
+                        downloadJob?.cancel()
+                    },
+                ) { updateProgress ->
+                    downloadJob = coroutineScope.launch {
+                        try {
+                            downloadedFile = AppUpdater.downloadAndVerifyApk(
+                                context = this@MainActivity,
+                                info = info,
+                            ) { progress ->
+                                if (userCancelled.get()) return@downloadAndVerifyApk
+                                val text = if (progress.totalBytes > 0L) {
+                                    val percent = ((progress.downloadedBytes * 100L) / progress.totalBytes)
+                                        .toInt()
+                                        .coerceIn(0, 100)
+                                    if (percent >= 100) {
+                                        "正在校验安装包 SHA-256 指纹…"
+                                    } else {
+                                        "${formatFileSize(progress.downloadedBytes)} / ${formatFileSize(progress.totalBytes)} ($percent%)"
+                                    }
+                                } else {
+                                    "已下载 ${formatFileSize(progress.downloadedBytes)}"
+                                }
+                                val fraction = if (progress.totalBytes > 0L) {
+                                    (progress.downloadedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    null
+                                }
+                                updateProgress(
+                                    LiquidProgressState(
+                                        title = "正在下载更新 v${info.versionName}",
+                                        message = text,
+                                        progress = fraction,
+                                        cancellable = true,
+                                        cancelLabel = "取消",
+                                    )
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            downloadError = e
+                        }
+                    }
+                    downloadJob?.join()
+                }
+            } catch (_: CancellationException) {
+                return
+            }
+
+            if (userCancelled.get()) {
+                toastHostState.enqueue("已取消下载更新")
+                return
+            }
+
+            val err = downloadError
+            if (err != null) {
+                val msg = if (err is UpdateVerificationException) {
+                    "安装包校验失败，可能已损坏或被篡改"
+                } else {
+                    "下载更新失败：${err.message ?: "请检查网络连接"}"
+                }
+                toastHostState.enqueue(msg)
+                return
+            }
+
+            val readyApk = downloadedFile ?: return
+            installDownloadedApk(readyApk)
+        }
+
+        fun runUpdateCheck(manual: Boolean) {
+            if (isCheckingUpdateState.value) {
+                if (manual) {
+                    toastHostState.enqueue("正在检查更新，请稍候…")
+                }
+                return
+            }
+            coroutineScope.launch {
+                isCheckingUpdateState.value = true
+                try {
+                    val result = AppUpdater.checkForUpdate()
+                    container.preferencesRepository.setLastUpdateCheckTimeMs(System.currentTimeMillis())
+                    when (result) {
+                        is UpdateCheckResult.UpToDate -> {
+                            if (manual) {
+                                toastHostState.enqueue("当前已是最新版本 (v${BuildConfig.VERSION_NAME})")
+                            }
+                        }
+                        is UpdateCheckResult.NewVersion -> {
+                            val currentPrefs = container.preferencesRepository.getCurrentPreferences()
+                            val isIgnored = !manual &&
+                                currentPrefs.ignoredUpdateVersionCode == result.info.versionCode
+                            if (!isIgnored) {
+                                promptAndInstallUpdate(result.info)
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (manual) {
+                        toastHostState.enqueue("检查更新失败：${e.message ?: "请检查网络连接"}")
+                    }
+                } finally {
+                    isCheckingUpdateState.value = false
+                }
+            }
+        }
+
+        // 启动时静默自动检查一次（读取真实 DataStore 偏好，避免初始默认值误触发）
+        LaunchedEffect(Unit) {
+            if (hasAutoCheckedUpdateThisSession) return@LaunchedEffect
+            hasAutoCheckedUpdateThisSession = true
+            val currentPrefs = container.preferencesRepository.getCurrentPreferences()
+            if (AppUpdater.shouldAutoCheck(currentPrefs.autoCheckUpdate, currentPrefs.lastUpdateCheckTimeMs)) {
+                runUpdateCheck(manual = false)
+            }
+        }
+
+        val settingsUi = remember(prefs, hasVaultPin, biometricAvailable, isCheckingUpdate) {
             prefs.toAppSettingsUi(
                 context = this@MainActivity,
                 hasVaultPin = hasVaultPin,
                 biometricAvailable = biometricAvailable,
+                isCheckingUpdate = isCheckingUpdate,
             )
         }
 
@@ -566,7 +842,6 @@ class MainActivity : FragmentActivity() {
             hideVaultEntrance = prefs.hideVaultEntry,
             recentPlays = uiRecentPlays,
             recentSectionExpanded = prefs.showRecentSection,
-            lastPlayedVideo = lastPlayedVideoUi,
             videos = uiVideos,
             folders = uiFolders,
             currentFolderPath = currentFolderPath,
@@ -719,15 +994,6 @@ class MainActivity : FragmentActivity() {
                                         )
                                     )
                                 },
-                                onResumeLastVideo = { video ->
-                                    startActivity(
-                                        PlayerLaunchContract.createPlayVideoIntent(
-                                            context = this@MainActivity,
-                                            targetVideo = video,
-                                            queue = uiVideos,
-                                        )
-                                    )
-                                },
                                 onPlayInBackgroundAudio = { video ->
                                     requestNotificationPermissionIfNeeded()
                                     val controller = container.playerSessionStore.getOrCreateController(
@@ -808,7 +1074,7 @@ class MainActivity : FragmentActivity() {
                                     val dataItem = videoByKey[video.mediaKey] ?: return@VideoLibraryCallbacks
                                     if (!container.vaultAuthManager.isPinSet()) {
                                         pendingMoveToVaultAfterPin = dataItem
-                                        toastHostState.enqueue("请先设置 4-6 位私密保险箱 PIN 码")
+                                        toastHostState.enqueue("请先设置 4 位私密保险箱 PIN 码")
                                         openPrivateVault(openForChangePin = false)
                                     } else {
                                         executeMoveVideoToVault(dataItem)
@@ -1085,6 +1351,14 @@ class MainActivity : FragmentActivity() {
                                         }
                                     }
                                 },
+                                onCheckForUpdate = {
+                                    runUpdateCheck(manual = true)
+                                },
+                                onToggleAutoCheckUpdate = { enabled ->
+                                    coroutineScope.launch {
+                                        container.preferencesRepository.setAutoCheckUpdate(enabled)
+                                    }
+                                },
                             ),
                         )
                     },
@@ -1101,48 +1375,90 @@ class MainActivity : FragmentActivity() {
                             mode = vaultMode,
                             biometricAvailable = biometricAvailable,
                             biometricEnabled = prefs.vaultBiometricEnabled,
+                            showStorageNotice = !prefs.vaultStorageNoticeDismissed,
                             errorMessage = vaultErrorMessage,
-                            isBusy = isVaultBusy,
+                            isBusy = isVaultBusy || isVaultPinChecking,
                             busyMessage = vaultBusyMessage,
-                            videos = uiVaultVideos,
+                            videos = uiCurrentVaultVideos,
+                            currentFolderId = effectiveVaultFolderId,
+                            currentFolderName = currentVaultFolderEntity?.name,
+                            folderBreadcrumbs = vaultBreadcrumbsUi,
+                            folders = uiCurrentVaultFolders,
+                            allFolders = uiAllVaultFolders,
+                            totalVaultVideoCount = vaultEntities.size,
                         ),
                         customWallpaperPath = prefs.customWallpaperUri.takeIf { it.isNotBlank() },
                         callbacks = PrivateVaultCallbacks(
                             onBackClick = { closePrivateVault() },
                             onSubmitSetupPin = { pin ->
-                                val ok = container.vaultAuthManager.setupPin(pin)
-                                if (ok) {
-                                    hasVaultPin = true
-                                    vaultErrorMessage = null
-                                    vaultMode = VaultScreenMode.Unlocked
-                                    toastHostState.enqueue("保险箱 PIN 码已设置")
-                                    pendingMoveToVaultAfterPin?.let { pending ->
-                                        pendingMoveToVaultAfterPin = null
-                                        executeMoveVideoToVault(pending)
+                                if (isVaultPinChecking) return@PrivateVaultCallbacks
+                                coroutineScope.launch {
+                                    isVaultPinChecking = true
+                                    try {
+                                        val ok = withContext(Dispatchers.Default) {
+                                            container.vaultAuthManager.setupPin(pin)
+                                        }
+                                        if (!isVaultVisible) return@launch
+                                        if (ok) {
+                                            hasVaultPin = true
+                                            vaultErrorMessage = null
+                                            vaultMode = VaultScreenMode.Unlocked
+                                            toastHostState.enqueue("保险箱 PIN 码已设置")
+                                            pendingMoveToVaultAfterPin?.let { pending ->
+                                                pendingMoveToVaultAfterPin = null
+                                                executeMoveVideoToVault(pending)
+                                            }
+                                        } else {
+                                            vaultErrorMessage = "请输入 4 位纯数字 PIN 码"
+                                        }
+                                    } finally {
+                                        isVaultPinChecking = false
                                     }
-                                } else {
-                                    vaultErrorMessage = "请输入 4 至 6 位纯数字 PIN 码"
                                 }
                             },
                             onSubmitVerifyPin = { pin ->
-                                if (container.vaultAuthManager.verifyPin(pin)) {
-                                    vaultErrorMessage = null
-                                    vaultMode = VaultScreenMode.Unlocked
-                                    pendingMoveToVaultAfterPin?.let { pending ->
-                                        pendingMoveToVaultAfterPin = null
-                                        executeMoveVideoToVault(pending)
+                                if (isVaultPinChecking) return@PrivateVaultCallbacks
+                                coroutineScope.launch {
+                                    isVaultPinChecking = true
+                                    try {
+                                        val matched = withContext(Dispatchers.Default) {
+                                            container.vaultAuthManager.verifyPin(pin)
+                                        }
+                                        if (!isVaultVisible) return@launch
+                                        if (matched) {
+                                            vaultErrorMessage = null
+                                            vaultMode = VaultScreenMode.Unlocked
+                                            pendingMoveToVaultAfterPin?.let { pending ->
+                                                pendingMoveToVaultAfterPin = null
+                                                executeMoveVideoToVault(pending)
+                                            }
+                                        } else {
+                                            vaultErrorMessage = getString(R.string.vault_pin_incorrect)
+                                        }
+                                    } finally {
+                                        isVaultPinChecking = false
                                     }
-                                } else {
-                                    vaultErrorMessage = getString(R.string.vault_pin_incorrect)
                                 }
                             },
                             onSubmitChangePin = { oldPin, newPin ->
-                                if (container.vaultAuthManager.changePin(oldPin, newPin)) {
-                                    vaultErrorMessage = null
-                                    vaultMode = VaultScreenMode.Unlocked
-                                    toastHostState.enqueue("保险箱密码修改成功")
-                                } else {
-                                    vaultErrorMessage = "原密码验证失败，请重新输入"
+                                if (isVaultPinChecking) return@PrivateVaultCallbacks
+                                coroutineScope.launch {
+                                    isVaultPinChecking = true
+                                    try {
+                                        val changed = withContext(Dispatchers.Default) {
+                                            container.vaultAuthManager.changePin(oldPin, newPin)
+                                        }
+                                        if (!isVaultVisible) return@launch
+                                        if (changed) {
+                                            vaultErrorMessage = null
+                                            vaultMode = VaultScreenMode.Unlocked
+                                            toastHostState.enqueue("保险箱密码修改成功")
+                                        } else {
+                                            vaultErrorMessage = "原密码验证失败，请重新输入"
+                                        }
+                                    } finally {
+                                        isVaultPinChecking = false
+                                    }
                                 }
                             },
                             onRequestBiometricUnlock = { promptBiometricUnlock() },
@@ -1150,7 +1466,13 @@ class MainActivity : FragmentActivity() {
                                 vaultErrorMessage = null
                                 vaultMode = VaultScreenMode.ChangePin
                             },
+                            onDismissStorageNotice = {
+                                coroutineScope.launch {
+                                    container.preferencesRepository.setVaultStorageNoticeDismissed(true)
+                                }
+                            },
                             onAddVideosToVault = {
+                                pendingVaultImportFolderId = effectiveVaultFolderId
                                 vaultVideoPickerLauncher.launch(arrayOf("video/*"))
                             },
                             onPlayVaultVideo = { video: VaultVideoUi, queue: List<VaultVideoUi> ->
@@ -1199,6 +1521,160 @@ class MainActivity : FragmentActivity() {
                                     } finally {
                                         isVaultBusy = false
                                         vaultBusyMessage = null
+                                    }
+                                }
+                            },
+                            onOpenFolder = { folder ->
+                                currentVaultFolderId = folder.id
+                            },
+                            onNavigateFolderUp = {
+                                currentVaultFolderId = currentVaultFolderEntity?.parentFolderId
+                            },
+                            onNavigateFolderBreadcrumb = { folderId ->
+                                currentVaultFolderId = folderId
+                            },
+                            onCreateFolder = { name, parentId ->
+                                coroutineScope.launch {
+                                    runCatching {
+                                        container.vaultCryptoStorage.createFolder(
+                                            name = name,
+                                            parentFolderId = parentId,
+                                        )
+                                    }.onSuccess { created ->
+                                        toastHostState.enqueue("已创建文件夹「${created.name}」")
+                                    }.onFailure { error ->
+                                        toastHostState.enqueue(error.message ?: "创建文件夹失败")
+                                    }
+                                }
+                            },
+                            onCreateFolderAndMoveVideos = { name, parentId, videos ->
+                                coroutineScope.launch {
+                                    runCatching {
+                                        val created = container.vaultCryptoStorage.createFolder(
+                                            name = name,
+                                            parentFolderId = parentId,
+                                        )
+                                        val movedCount = container.vaultCryptoStorage.moveVideosToFolder(
+                                            vaultIds = videos.map { it.id },
+                                            targetFolderId = created.folderId,
+                                        )
+                                        created.name to movedCount
+                                    }.onSuccess { (folderName, movedCount) ->
+                                        toastHostState.enqueue("已新建「$folderName」并移入 $movedCount 个视频")
+                                    }.onFailure { error ->
+                                        toastHostState.enqueue(error.message ?: "新建并移动失败")
+                                    }
+                                }
+                            },
+                            onRenameFolder = { folder, newName ->
+                                coroutineScope.launch {
+                                    runCatching {
+                                        container.vaultCryptoStorage.renameFolder(
+                                            folderId = folder.id,
+                                            newName = newName,
+                                        )
+                                    }.onSuccess { updated ->
+                                        toastHostState.enqueue("已重命名为「${updated.name}」")
+                                    }.onFailure { error ->
+                                        toastHostState.enqueue(error.message ?: "重命名文件夹失败")
+                                    }
+                                }
+                            },
+                            onMoveFolder = { folder, targetParentId ->
+                                coroutineScope.launch {
+                                    runCatching {
+                                        container.vaultCryptoStorage.moveFolder(
+                                            folderId = folder.id,
+                                            targetParentId = targetParentId,
+                                        )
+                                    }.onSuccess {
+                                        val destLabel = targetParentId?.let { id ->
+                                            vaultFolderEntities.firstOrNull { it.folderId == id }?.name
+                                        } ?: "保险箱根目录"
+                                        toastHostState.enqueue("已将「${folder.name}」移至「$destLabel」")
+                                    }.onFailure { error ->
+                                        toastHostState.enqueue(error.message ?: "移动文件夹失败")
+                                    }
+                                }
+                            },
+                            onExportFolderToGallery = { folder ->
+                                coroutineScope.launch {
+                                    isVaultBusy = true
+                                    vaultBusyMessage = "正在整理文件夹「${folder.name}」…"
+                                    try {
+                                        val targets = container.vaultCryptoStorage.getVideosInFolderTree(folder.id)
+                                        if (targets.isEmpty()) {
+                                            toastHostState.enqueue("该文件夹内暂无可导出的视频")
+                                            return@launch
+                                        }
+                                        vaultBusyMessage = "正在解密导回相册（${targets.size} 个）…"
+                                        val exportResult = container.vaultCryptoStorage.exportVideosFromVault(targets)
+                                        triggerLibraryRefresh(silent = true)
+                                        val msg = if (exportResult.failedIds.isEmpty()) {
+                                            "已将「${folder.name}」中 ${exportResult.exportedIds.size} 个视频导回相册"
+                                        } else {
+                                            "已导出 ${exportResult.exportedIds.size} 个，失败 ${exportResult.failedIds.size} 个"
+                                        }
+                                        toastHostState.enqueue(msg)
+                                    } catch (error: Exception) {
+                                        toastHostState.enqueue("导出失败：${error.message ?: "未知错误"}")
+                                    } finally {
+                                        isVaultBusy = false
+                                        vaultBusyMessage = null
+                                    }
+                                }
+                            },
+                            onDeleteFolderKeepVideos = { folder ->
+                                coroutineScope.launch {
+                                    runCatching {
+                                        container.vaultCryptoStorage.deleteFolderKeepVideos(folder.id)
+                                    }.onSuccess {
+                                        if (currentVaultFolderId == folder.id) {
+                                            currentVaultFolderId = folder.parentFolderId
+                                        }
+                                        val tip = if (folder.totalVideoCount > 0 || folder.directSubFolderCount > 0) {
+                                            "已删除文件夹「${folder.name}」，内部内容已移回上级"
+                                        } else {
+                                            "已删除文件夹「${folder.name}」"
+                                        }
+                                        toastHostState.enqueue(tip)
+                                    }.onFailure { error ->
+                                        toastHostState.enqueue(error.message ?: "删除文件夹失败")
+                                    }
+                                }
+                            },
+                            onDeleteFolderWithContents = { folder ->
+                                coroutineScope.launch {
+                                    isVaultBusy = true
+                                    vaultBusyMessage = "正在彻底擦除文件夹「${folder.name}」及加密视频…"
+                                    try {
+                                        val deletedCount = container.vaultCryptoStorage.deleteFolderWithContents(folder.id)
+                                        if (currentVaultFolderId == folder.id) {
+                                            currentVaultFolderId = folder.parentFolderId
+                                        }
+                                        toastHostState.enqueue("已彻底删除文件夹及 $deletedCount 个私密视频")
+                                    } catch (error: Exception) {
+                                        toastHostState.enqueue("删除失败：${error.message ?: "未知错误"}")
+                                    } finally {
+                                        isVaultBusy = false
+                                        vaultBusyMessage = null
+                                    }
+                                }
+                            },
+                            onMoveVideosToFolder = { videos, targetFolderId ->
+                                coroutineScope.launch {
+                                    runCatching {
+                                        container.vaultCryptoStorage.moveVideosToFolder(
+                                            vaultIds = videos.map { it.id },
+                                            targetFolderId = targetFolderId,
+                                        )
+                                    }.onSuccess { movedCount ->
+                                        val destLabel = targetFolderId?.let { id ->
+                                            vaultFolderEntities.firstOrNull { it.folderId == id }?.name
+                                        } ?: "保险箱根目录"
+                                        toastHostState.enqueue("已移动 $movedCount 个视频至「$destLabel」")
+                                    }.onFailure { error ->
+                                        toastHostState.enqueue(error.message ?: "移动视频失败")
                                     }
                                 }
                             },
@@ -1270,6 +1746,15 @@ class MainActivity : FragmentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun launchSystemApkInstaller(apkFile: File) {
+        runCatching {
+            val installIntent = AppUpdater.createInstallApkIntent(this, apkFile)
+            startActivity(installIntent)
+        }.onFailure { err ->
+            onToastRequested?.invoke("调起系统安装器失败：${err.message ?: "未知错误"}")
         }
     }
 

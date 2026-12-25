@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <!-- Android 13+ Material You 单色主题图标：圆润液态播放三角剪影与玻璃折射高光镂空 -->
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.86"
+        android:scaleY="0.86">
+        <path
+            android:fillColor="#FF000000"
+            android:fillType="evenOdd"
+            android:pathData="M 164,182 C 164,142 198,122 232,141 L 344,205 C 378,225 378,287 344,307 L 232,371 C 198,390 164,370 164,330 Z M 189,246 C 188,205 190,183 200,170 C 208,160 223,160 241,170 C 249,175 244,185 233,182 C 219,177 211,182 207,194 C 203,207 203,225 203,245 C 203,255 189,257 189,246 Z M 328,285 C 301,301 271,318 242,334 C 233,339 237,349 247,345 C 278,329 308,312 334,296 C 343,291 337,280 328,285 Z" />
+    </group>
+</vector>

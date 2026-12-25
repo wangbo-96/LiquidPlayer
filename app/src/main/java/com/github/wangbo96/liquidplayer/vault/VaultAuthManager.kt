@@ -37,17 +37,16 @@ sealed interface BiometricAuthResult {
  * PIN 码密钥派生工具（纯 JVM 实现，全 API 级别保证输出与标准 PBKDF2WithHmacSHA256 逐字节一致）。
  */
 object VaultPinHasher {
-    const val MIN_PIN_LENGTH = 4
-    const val MAX_PIN_LENGTH = 6
+    const val PIN_LENGTH = 4
     const val SALT_SIZE_BYTES = 16
     const val HASH_SIZE_BYTES = 32
     const val DEFAULT_ITERATIONS = 100_000
 
     /**
-     * 校验 PIN 码格式：必须为 4-6 位纯数字。
+     * 校验 PIN 码格式：必须为 4 位纯数字。
      */
     fun isValidPinFormat(pin: String): Boolean {
-        if (pin.length !in MIN_PIN_LENGTH..MAX_PIN_LENGTH) {
+        if (pin.length != PIN_LENGTH) {
             return false
         }
         return pin.all { it in '0'..'9' }
@@ -136,7 +135,7 @@ object VaultPinHasher {
 
 /**
  * 私密视频保险箱身份鉴权管理器：
- * 1. 负责 4-6 位数字 PIN 码设置、修改与校验（PBKDF2WithHmacSHA256 + 16 字节随机盐 + 安全比对，绝不落盘明文）；
+ * 1. 负责 4 位数字 PIN 码设置、修改与校验（PBKDF2WithHmacSHA256 + 16 字节随机盐 + 安全比对，绝不落盘明文）；
  * 2. 封装 androidx.biometric.BiometricPrompt 实现指纹/面容解锁，并在未录入生物特征或用户取消时平滑回退至 PIN 码。
  */
 class VaultAuthManager(
@@ -156,7 +155,7 @@ class VaultAuthManager(
     }
 
     /**
-     * 初次设置或重置 4-6 位数字 PIN 码。仅持久化随机盐、迭代次数与 PBKDF2 哈希，绝不保存明文。
+     * 初次设置或重置 4 位数字 PIN 码。仅持久化随机盐、迭代次数与 PBKDF2 哈希，绝不保存明文。
      */
     fun setupPin(pin: String): Boolean {
         if (!VaultPinHasher.isValidPinFormat(pin)) {

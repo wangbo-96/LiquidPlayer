@@ -209,9 +209,16 @@ data class PlayerPreferences(
     val gestures: GesturePreferences = GesturePreferences(),
     val subtitleStyle: SubtitleStylePreferences = SubtitleStylePreferences(),
 
-    // 私密保险箱入口与解锁偏好
+    // 私密保险箱入口、解锁与提示偏好
     val hideVaultEntry: Boolean = false,
-    val vaultBiometricEnabled: Boolean = true
+    val vaultBiometricEnabled: Boolean = true,
+    /** 是否已关闭保险箱顶部“安全存储提醒（防卸载丢失）”卡片，关闭后不再提示 */
+    val vaultStorageNoticeDismissed: Boolean = false,
+
+    // 应用自更新偏好
+    val autoCheckUpdate: Boolean = true,
+    val lastUpdateCheckTimeMs: Long = 0L,
+    val ignoredUpdateVersionCode: Int = 0
 ) {
     /** 任一隐藏目录扫描开关开启时，需要执行文件系统补充扫描。 */
     val scanHiddenAndNoMedia: Boolean

@@ -175,6 +175,19 @@ interface PlayerGestureCallbacks {
     fun getDurationMs(): Long
     fun getCurrentBrightness(): Float
     fun getCurrentVolume(): Pair<Int, Int>
+
+    /** 横向滑动开始实时拖动预览时回调（默认空实现以兼容既有调用方）。 */
+    fun onSeekScrubStart() = Unit
+
+    /** 横向滑动过程中每次目标进度变化时回调，驱动视频画面实时刷新。 */
+    fun onSeekScrubUpdate(positionMs: Long) = Unit
+
+    /** 横向滑动结束或被取消时回调；默认在提交时回退调用 [onSeekTo]。 */
+    fun onSeekScrubEnd(positionMs: Long, commit: Boolean) {
+        if (commit) {
+            onSeekTo(positionMs)
+        }
+    }
 }
 
 /**
@@ -208,6 +221,7 @@ class PlayerGestureController(
     private var dragStartPositionMs: Long = 0L
     private var dragDurationMs: Long = 0L
     private var pendingSeekTargetMs: Long = 0L
+    private var hasStartedSeekScrub: Boolean = false
     private var dragStartBrightness: Float = 0.5f
     private var dragStartVolumeFraction: Float = 0.5f
     private var dragMaxVolume: Int = 15
@@ -488,6 +502,11 @@ class PlayerGestureController(
                         durationMs = dragDurationMs,
                     ),
                 )
+                if (!hasStartedSeekScrub) {
+                    hasStartedSeekScrub = true
+                    callbacks.onSeekScrubStart()
+                }
+                callbacks.onSeekScrubUpdate(targetMs)
             }
 
             ActiveDragAxis.VERTICAL_BRIGHTNESS -> {
@@ -520,19 +539,25 @@ class PlayerGestureController(
     }
 
     /**
-     * 单指拖拽结束：若处于横滑快进退状态，在松手时一次性定位播放进度，避免连续拖拽造成解码卡顿。
+     * 单指拖拽结束：若处于横滑快进退状态，通知播放器退出实时拖动预览并精准定位（或取消回退）。
      */
     fun onDragEnd(
         commitSeek: Boolean = true,
         callbacks: PlayerGestureCallbacks,
     ) {
-        val shouldSeek = activeDragAxis == ActiveDragAxis.HORIZONTAL_SEEK && commitSeek && dragDurationMs > 0L
+        val shouldEndScrub = activeDragAxis == ActiveDragAxis.HORIZONTAL_SEEK &&
+            hasStartedSeekScrub &&
+            dragDurationMs > 0L
         val targetMs = pendingSeekTargetMs
         resetDragSession()
-        clearIndicator()
 
-        if (shouldSeek) {
-            callbacks.onSeekTo(targetMs)
+        // 先提交目标进度再清除预览态，避免松手瞬间进度条回弹到旧位置后再跳变
+        try {
+            if (shouldEndScrub) {
+                callbacks.onSeekScrubEnd(positionMs = targetMs, commit = commitSeek)
+            }
+        } finally {
+            clearIndicator()
         }
     }
 
@@ -590,6 +615,7 @@ class PlayerGestureController(
 
     private fun resetDragSession() {
         activeDragAxis = ActiveDragAxis.NONE
+        hasStartedSeekScrub = false
         dragAccumulatedX = 0f
         dragAccumulatedY = 0f
     }

@@ -42,6 +42,13 @@ android {
         versionCode = 10000
         versionName = "1.0.0"
 
+        // GitHub Releases 自更新清单地址（指向最新正式版的 update.json）
+        buildConfigField(
+            "String",
+            "UPDATE_MANIFEST_URL",
+            "\"https://github.com/wangbo-96/LiquidPlayer/releases/latest/download/update.json\""
+        )
+
         // 仅保留目标 ABI 的 FFmpeg / libass 等原生动态库
         ndk {
             abiFilters += enabledAbis
@@ -82,9 +89,22 @@ android {
                 "proguard-rules.pro"
             )
         }
+        create("fastRelease") {
+            // 日常真机调试专用的高性能快装包：保持 Release 级流畅度与同签名，跳过耗时的 R8 压缩与资源裁剪
+            initWith(getByName("release"))
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+            matchingFallbacks += listOf("release")
+        }
         debug {
             versionNameSuffix = ".debug"
         }
+    }
+
+    lint {
+        // 发版打包时跳过耗时的 lintVital 静态检查，需要时手动运行 gradlew lint
+        checkReleaseBuilds = false
     }
 
     buildFeatures {
@@ -142,7 +162,7 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
-    implementation(libs.compose.material.icons.extended)
+    implementation(libs.compose.material.icons.core)
     implementation(libs.kyant.backdrop)
     implementation(libs.coil.compose)
     implementation(libs.coil.video)

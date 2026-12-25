@@ -412,6 +412,24 @@ data class VaultVideoUi(
     val height: Int = 0,
     val addedAtMs: Long = 0L,
     val thumbnailPath: String? = null,
+    val folderId: String? = null,
+)
+
+/**
+ * 私密保险箱内用户自建文件夹 UI 模型。
+ */
+@Immutable
+data class VaultFolderUi(
+    val id: String,
+    val name: String,
+    val parentFolderId: String? = null,
+    val depth: Int = 0,
+    val directSubFolderCount: Int = 0,
+    val totalVideoCount: Int = 0,
+    val totalSizeBytes: Long = 0L,
+    val coverThumbnailPath: String? = null,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
 )
 
 /**
@@ -491,7 +509,9 @@ data class AppSettingsUi(
     val biometricVaultEnabled: Boolean = true,
     val hideVaultEntrance: Boolean = false,
 
-    // 关于信息
+    // 关于与更新信息
+    val autoCheckUpdate: Boolean = true,
+    val isCheckingUpdate: Boolean = false,
     val appVersionName: String = "1.0.0",
     val appVersionCode: Int = 1,
 )

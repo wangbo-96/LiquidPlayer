@@ -12,7 +12,8 @@ import androidx.room.PrimaryKey
 @Entity(
     tableName = "VaultVideo",
     indices = [
-        Index(value = ["importedAtMs"])
+        Index(value = ["importedAtMs"]),
+        Index(value = ["folderId"])
     ]
 )
 data class VaultVideoEntity(
@@ -44,5 +45,7 @@ data class VaultVideoEntity(
     /** 保险箱内独立记录的断点续播位置（毫秒），避免污染公共 PlayHistory */
     val lastPositionMs: Long = 0L,
     /** 保险箱内最近播放时间戳（毫秒） */
-    val lastPlayedAtMs: Long = 0L
+    val lastPlayedAtMs: Long = 0L,
+    /** 所属保险箱文件夹 ID；为空表示直接存放在保险箱根目录 */
+    val folderId: String? = null
 )

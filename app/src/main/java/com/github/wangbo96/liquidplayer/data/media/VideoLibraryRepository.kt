@@ -164,10 +164,6 @@ class VideoLibraryRepository(
         return playHistoryDao.observeRecent(limit)
     }
 
-    fun observeLatestResumeCandidate(): Flow<PlayHistoryEntity?> {
-        return playHistoryDao.observeLatest()
-    }
-
     suspend fun getPlayHistory(mediaKey: String): PlayHistoryEntity? = withContext(Dispatchers.IO) {
         playHistoryDao.getByKey(mediaKey)
     }

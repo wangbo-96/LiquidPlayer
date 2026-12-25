@@ -18,8 +18,10 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ScrubbingModeParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.github.wangbo96.liquidplayer.design.model.DecoderMode
 import com.github.wangbo96.liquidplayer.design.model.MediaTrackUi
@@ -38,6 +40,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.abs
 
 /**
  * 播放队列中的单个视频条目。
@@ -101,6 +104,7 @@ data class PlayerControllerState(
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val isScrubbing: Boolean = false,
     val playbackState: Int = Player.STATE_IDLE,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -176,6 +180,14 @@ class LiquidPlayerController(
     private var attachedSurfaceView: SurfaceView? = null
     private var isBackgroundAudioMode: Boolean = false
 
+    // 连续拖动进度（横滑手势 / 拖动进度条）实时出帧预览状态
+    private var isScrubbing: Boolean = false
+    private var isExoScrubbingActive: Boolean = false
+    private var wasPlayingBeforeScrubbing: Boolean = false
+    private var scrubStartPositionMs: Long = 0L
+    private var latestScrubTargetMs: Long = 0L
+    private var lastDispatchedScrubPositionMs: Long = C.TIME_UNSET
+
     private var pendingAudioTrackRestore: TrackRestoreKey? = null
     private var pendingSubtitleTrackRestore: TrackRestoreKey? = null
     private var pendingTextTrackDisabled: Boolean? = null
@@ -199,7 +211,7 @@ class LiquidPlayerController(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED && stopAfterCurrentVideo) {
+            if (playbackState == Player.STATE_ENDED && stopAfterCurrentVideo && !isScrubbing) {
                 notifyStopAfterCurrentVideoReached()
             }
             syncProgressLoop()
@@ -209,7 +221,8 @@ class LiquidPlayerController(
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!playWhenReady &&
                 reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM &&
-                stopAfterCurrentVideo
+                stopAfterCurrentVideo &&
+                !isScrubbing
             ) {
                 notifyStopAfterCurrentVideoReached()
             }
@@ -236,6 +249,10 @@ class LiquidPlayerController(
         }
 
         override fun onTracksChanged(tracks: Tracks) {
+            // 拖动预览期间 ScrubbingMode 会临时禁用音轨以加速视频出帧，忽略该瞬态轨道回调避免 UI 闪动
+            if (isScrubbing) {
+                return
+            }
             applyPendingTrackRestoration(tracks)
             refreshTracksSnapshot(tracks)
         }
@@ -309,6 +326,7 @@ class LiquidPlayerController(
         if (isReleased || items.isEmpty()) {
             return
         }
+        cancelScrubbingIfActive(restorePosition = false)
 
         val safeIndex = startIndex.coerceIn(0, items.lastIndex)
         val initialPosition = startPositionMs.coerceAtLeast(0L)
@@ -366,6 +384,8 @@ class LiquidPlayerController(
         if (isReleased || decoderMode == targetMode) {
             return
         }
+        // 切换解码器前先退出拖动预览，确保音轨禁用状态与播放位置快照准确无误
+        cancelScrubbingIfActive(restorePosition = false)
 
         val oldPlayer = exoPlayer
         val snapshotIndex = oldPlayer.currentMediaItemIndex.coerceAtLeast(0)
@@ -470,6 +490,116 @@ class LiquidPlayerController(
         _state.value = _state.value.copy(positionMs = target)
     }
 
+    /**
+     * 进入连续拖动进度预览模式（屏幕横向滑动 / 拖动底部进度条共用）：
+     * 开启 Media3 1.8 原生 ScrubbingMode，让主画面在拖动过程中以关键帧优先策略高频流畅刷新。
+     */
+    fun beginScrubbing() {
+        if (isReleased || isScrubbing) return
+        val duration = getDurationMs()
+        if (duration <= 0L) return
+
+        isScrubbing = true
+        scrubStartPositionMs = getCurrentPositionMs().coerceIn(0L, duration)
+        latestScrubTargetMs = scrubStartPositionMs
+        lastDispatchedScrubPositionMs = C.TIME_UNSET
+        wasPlayingBeforeScrubbing = exoPlayer.playWhenReady && exoPlayer.playbackState != Player.STATE_ENDED
+
+        // 仅在存在视频输出画面且未处于后台伴音模式时开启底层 ScrubbingMode，
+        // 避免无视频帧可渲染的媒体因等待首帧回调而卡住内部拖动队列
+        val hasActiveVideoOutput = !isBackgroundAudioMode &&
+            (exoPlayer.videoFormat != null || _state.value.videoWidth > 0)
+        if (hasActiveVideoOutput) {
+            exoPlayer.setScrubbingModeEnabled(true)
+            isExoScrubbingActive = true
+        } else {
+            isExoScrubbingActive = false
+        }
+
+        syncProgressLoop()
+        _state.value = _state.value.copy(
+            isScrubbing = true,
+            isBuffering = false,
+            isPlaying = wasPlayingBeforeScrubbing,
+        )
+    }
+
+    /**
+     * 连续拖动过程中实时刷新预览进度并驱动视频画面快速变化。
+     */
+    fun scrubTo(positionMs: Long) {
+        if (isReleased) return
+        val duration = getDurationMs()
+        if (duration <= 0L) return
+
+        if (!isScrubbing) {
+            beginScrubbing()
+        }
+
+        val clampedTargetMs = positionMs.coerceIn(0L, duration)
+        latestScrubTargetMs = clampedTargetMs
+        subtitleManager.updatePlaybackPosition(clampedTargetMs)
+        _state.value = _state.value.copy(
+            positionMs = clampedTargetMs,
+            isScrubbing = true,
+            isBuffering = false,
+            isPlaying = wasPlayingBeforeScrubbing,
+        )
+
+        if (!isExoScrubbingActive) {
+            return
+        }
+
+        val previewSeekMs = computeScrubPreviewPositionMs(clampedTargetMs, duration)
+        if (shouldDispatchScrubSeek(previewSeekMs, lastDispatchedScrubPositionMs, duration)) {
+            lastDispatchedScrubPositionMs = previewSeekMs
+            exoPlayer.seekTo(previewSeekMs)
+        }
+    }
+
+    /**
+     * 结束连续拖动预览模式：
+     * 退出 ScrubbingMode 恢复音轨与常规精确 seek，随后将播放位置精准定位至松手目标点（取消时回退起点）。
+     */
+    fun endScrubbing(
+        targetPositionMs: Long = latestScrubTargetMs,
+        commit: Boolean = true,
+    ) {
+        if (isReleased) return
+        if (!isScrubbing) {
+            if (commit) {
+                seekTo(targetPositionMs)
+            }
+            return
+        }
+
+        val duration = getDurationMs()
+        val rawFinalTarget = if (commit) targetPositionMs else scrubStartPositionMs
+        val finalTargetMs = if (duration > 0L) {
+            rawFinalTarget.coerceIn(0L, duration)
+        } else {
+            rawFinalTarget.coerceAtLeast(0L)
+        }
+
+        // 先锁定目标值并在 isScrubbing 仍为 true 时退出 ScrubbingMode，避免同步回调把进度条闪回关键帧位置
+        latestScrubTargetMs = finalTargetMs
+        if (isExoScrubbingActive) {
+            isExoScrubbingActive = false
+            exoPlayer.setScrubbingModeEnabled(false)
+        }
+        exoPlayer.seekTo(finalTargetMs)
+
+        isScrubbing = false
+        lastDispatchedScrubPositionMs = C.TIME_UNSET
+        subtitleManager.updatePlaybackPosition(finalTargetMs)
+        syncProgressLoop()
+        refreshSnapshot()
+        _state.value = _state.value.copy(
+            positionMs = finalTargetMs,
+            isScrubbing = false,
+        )
+    }
+
     fun seekBy(deltaMs: Long) {
         if (isReleased) return
         seekTo(exoPlayer.currentPosition + deltaMs)
@@ -478,6 +608,7 @@ class LiquidPlayerController(
     fun skipToNext(): Boolean {
         if (isReleased || queueItems.isEmpty()) return false
         if (!exoPlayer.hasNextMediaItem()) return false
+        cancelScrubbingIfActive(restorePosition = false)
         clearAbRepeat()
         exoPlayer.seekToNextMediaItem()
         refreshSnapshot()
@@ -487,6 +618,7 @@ class LiquidPlayerController(
     fun skipToPrevious(): Boolean {
         if (isReleased || queueItems.isEmpty()) return false
         if (!exoPlayer.hasPreviousMediaItem()) return false
+        cancelScrubbingIfActive(restorePosition = false)
         clearAbRepeat()
         exoPlayer.seekToPreviousMediaItem()
         refreshSnapshot()
@@ -495,6 +627,7 @@ class LiquidPlayerController(
 
     fun skipToIndex(index: Int, startPositionMs: Long = 0L): Boolean {
         if (isReleased || index !in queueItems.indices) return false
+        cancelScrubbingIfActive(restorePosition = false)
         clearAbRepeat()
         exoPlayer.seekTo(index, startPositionMs.coerceAtLeast(0L))
         refreshSnapshot()
@@ -752,6 +885,9 @@ class LiquidPlayerController(
      */
     fun setBackgroundAudioMode(enabled: Boolean) {
         if (isReleased || isBackgroundAudioMode == enabled) return
+        if (enabled) {
+            cancelScrubbingIfActive(restorePosition = false)
+        }
         isBackgroundAudioMode = enabled
         if (enabled) {
             attachedTextureView?.let { exoPlayer.clearVideoTextureView(it) }
@@ -775,6 +911,7 @@ class LiquidPlayerController(
 
     fun stop() {
         if (isReleased) return
+        cancelScrubbingIfActive(restorePosition = false)
         clearAbRepeat()
         exoPlayer.stop()
         refreshSnapshot()
@@ -785,6 +922,9 @@ class LiquidPlayerController(
      */
     fun release() {
         if (isReleased) return
+        isScrubbing = false
+        isExoScrubbingActive = false
+        lastDispatchedScrubPositionMs = C.TIME_UNSET
         isReleased = true
         tickerJob?.cancel()
         tickerJob = null
@@ -800,6 +940,35 @@ class LiquidPlayerController(
         controllerScope.cancel()
     }
 
+    private fun cancelScrubbingIfActive(restorePosition: Boolean) {
+        if (!isScrubbing) return
+        if (restorePosition) {
+            endScrubbing(targetPositionMs = scrubStartPositionMs, commit = false)
+            return
+        }
+        isScrubbing = false
+        lastDispatchedScrubPositionMs = C.TIME_UNSET
+        if (isExoScrubbingActive) {
+            isExoScrubbingActive = false
+            exoPlayer.setScrubbingModeEnabled(false)
+        }
+        _state.value = _state.value.copy(isScrubbing = false)
+    }
+
+    private fun buildScrubbingModeParameters(): ScrubbingModeParameters {
+        return ScrubbingModeParameters.Builder()
+            // 拖动预览期间临时屏蔽音频与元数据轨，专注视频解码，消除音频重冲刷延迟与爆音
+            .setDisabledTrackTypes(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_METADATA))
+            // 拖动过程中直接吸附最近关键帧（I 帧）实现单帧毫秒级出图；松手退出拖动模式后自动恢复精确 seek
+            .setFractionalSeekTolerance(1.0, 1.0)
+            // 拉升解码器运行帧率并跳过不必要的 MediaCodec Flush，最大化连续拖帧流畅度
+            .setShouldIncreaseCodecOperatingRate(true)
+            .setAllowSkippingMediaCodecFlush(true)
+            .setShouldEnableDynamicScheduling(true)
+            .setUseDecodeOnlyFlag(true)
+            .build()
+    }
+
     private fun createExoPlayer(mode: DecoderMode): ExoPlayer {
         val extensionMode = when (mode) {
             DecoderMode.Hardware -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
@@ -812,6 +981,21 @@ class LiquidPlayerController(
 
         val mediaSourceFactory = DefaultMediaSourceFactory(appContext)
             .setDataSourceFactory(dataSourceFactory)
+
+        // 针对本地视频优化缓冲：保留 10 秒后向内存缓冲加速回拖，降低起播阈值让松手后秒级续播
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                LOCAL_MIN_BUFFER_MS,
+                LOCAL_MAX_BUFFER_MS,
+                LOCAL_BUFFER_FOR_PLAYBACK_MS,
+                LOCAL_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            )
+            .setBackBuffer(
+                LOCAL_BACK_BUFFER_MS,
+                /* retainBackBufferFromKeyframe = */ true,
+            )
+            .build()
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -819,6 +1003,8 @@ class LiquidPlayerController(
 
         return ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
+            .setScrubbingModeParameters(buildScrubbingModeParameters())
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -860,7 +1046,8 @@ class LiquidPlayerController(
 
     private fun syncProgressLoop() {
         if (isReleased) return
-        val shouldTick = exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING
+        val shouldTick = !isScrubbing &&
+            (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING)
         if (shouldTick && tickerJob?.isActive == true) {
             return
         }
@@ -903,14 +1090,21 @@ class LiquidPlayerController(
         val index = exoPlayer.currentMediaItemIndex
         val currentItem = queueItems.getOrNull(index)
         val duration = exoPlayer.duration.takeIf { it > 0L } ?: 0L
-        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val position = if (isScrubbing) {
+            latestScrubTargetMs
+        } else {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        }
+        val effectiveIsPlaying = if (isScrubbing) wasPlayingBeforeScrubbing else exoPlayer.isPlaying
+        val effectiveIsBuffering = if (isScrubbing) false else exoPlayer.playbackState == Player.STATE_BUFFERING
 
         _state.value = _state.value.copy(
             currentItem = currentItem,
             queue = queueItems,
             currentIndex = if (currentItem != null) index else -1,
-            isPlaying = exoPlayer.isPlaying,
-            isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
+            isPlaying = effectiveIsPlaying,
+            isBuffering = effectiveIsBuffering,
+            isScrubbing = isScrubbing,
             playbackState = exoPlayer.playbackState,
             positionMs = position,
             durationMs = duration,
@@ -1189,5 +1383,65 @@ class LiquidPlayerController(
         const val MAX_SPEED = 4.0f
         private const val MIN_AB_INTERVAL_MS = 200L
         private const val POSITION_TICK_INTERVAL_MS = 100L
+
+        private const val LOCAL_MIN_BUFFER_MS = 15_000
+        private const val LOCAL_MAX_BUFFER_MS = 30_000
+        private const val LOCAL_BUFFER_FOR_PLAYBACK_MS = 500
+        private const val LOCAL_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_000
+        private const val LOCAL_BACK_BUFFER_MS = 10_000
+
+        private const val SCRUB_END_GUARD_MIN_DURATION_MS = 1_000L
+        private const val SCRUB_END_GUARD_MARGIN_MS = 250L
+        private const val MIN_SCRUB_SEEK_STEP_MS = 40L
+        private const val MAX_SCRUB_SEEK_STEP_MS = 120L
+
+        /**
+         * 将拖动预览阶段的 seek 目标位置钳制在安全可出帧区间内：
+         * 若在拖动中直接 seek 到 durationMs 末尾，容易触发 STATE_ENDED 且无新视频帧渲染，
+         * 导致 Media3 ScrubbingMode 内部的待渲染标志无法收到首帧回调而卡住回拖；
+         * 因此预览阶段保留少量尾边距，松手提交时再精准定位至目标点。
+         */
+        internal fun computeScrubPreviewPositionMs(
+            targetPositionMs: Long,
+            durationMs: Long,
+        ): Long {
+            if (durationMs <= 0L) {
+                return targetPositionMs.coerceAtLeast(0L)
+            }
+            val safeTailMarginMs = if (durationMs > SCRUB_END_GUARD_MIN_DURATION_MS) {
+                SCRUB_END_GUARD_MARGIN_MS
+            } else {
+                (durationMs / 10L).coerceAtMost(SCRUB_END_GUARD_MARGIN_MS)
+            }
+            val maxPreviewMs = (durationMs - safeTailMarginMs).coerceAtLeast(0L)
+            return targetPositionMs.coerceIn(0L, maxPreviewMs)
+        }
+
+        /**
+         * 判断本次拖动位置是否达到最小派发步长，过滤高刷触控屏微小抖动产生的无效重复 seek，
+         * 同时保证首帧与起止边界始终立即触发画面更新。
+         */
+        internal fun shouldDispatchScrubSeek(
+            previewPositionMs: Long,
+            lastDispatchedPositionMs: Long,
+            durationMs: Long,
+        ): Boolean {
+            if (lastDispatchedPositionMs < 0L) {
+                return true
+            }
+            if (previewPositionMs == lastDispatchedPositionMs) {
+                return false
+            }
+            val maxPreviewMs = computeScrubPreviewPositionMs(durationMs, durationMs)
+            if (previewPositionMs == 0L || (durationMs > 0L && previewPositionMs == maxPreviewMs)) {
+                return true
+            }
+            val minStepMs = if (durationMs > 0L) {
+                (durationMs / 400L).coerceIn(MIN_SCRUB_SEEK_STEP_MS, MAX_SCRUB_SEEK_STEP_MS)
+            } else {
+                MIN_SCRUB_SEEK_STEP_MS
+            }
+            return abs(previewPositionMs - lastDispatchedPositionMs) >= minStepMs
+        }
     }
 }

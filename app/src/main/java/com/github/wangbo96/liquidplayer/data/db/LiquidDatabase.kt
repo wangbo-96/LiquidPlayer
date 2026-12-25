@@ -4,10 +4,12 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * Liquid Player 主本地数据库（Room + KSP）。
- * 包含 5 张视频业务核心表：AllMedias、PlayHistory、PlayList、PlayListItem、VaultVideo。
+ * 包含 6 张视频业务核心表：AllMedias、PlayHistory、PlayList、PlayListItem、VaultVideo、VaultFolder。
  */
 @Database(
     entities = [
@@ -15,9 +17,10 @@ import androidx.room.RoomDatabase
         PlayHistoryEntity::class,
         PlaylistEntity::class,
         PlaylistItemEntity::class,
-        VaultVideoEntity::class
+        VaultVideoEntity::class,
+        VaultFolderEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class LiquidDatabase : RoomDatabase() {
@@ -25,9 +28,42 @@ abstract class LiquidDatabase : RoomDatabase() {
     abstract fun playHistoryDao(): PlayHistoryDao
     abstract fun playlistDao(): PlaylistDao
     abstract fun vaultVideoDao(): VaultVideoDao
+    abstract fun vaultFolderDao(): VaultFolderDao
 
     companion object {
         private const val DATABASE_NAME = "liquid_player.db"
+
+        /**
+         * 版本 1 升级至版本 2 无损迁移：
+         * 新增保险箱文件夹表 `VaultFolder`，并为 `VaultVideo` 补充可空 `folderId` 列与索引，
+         * 确保已有用户的私密视频、播放历史与片单数据完整保留。
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `VaultFolder` (
+                        `folderId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `parentFolderId` TEXT,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`folderId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_VaultFolder_parentFolderId` ON `VaultFolder` (`parentFolderId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_VaultFolder_updatedAtMs` ON `VaultFolder` (`updatedAtMs`)"
+                )
+                db.execSQL("ALTER TABLE `VaultVideo` ADD COLUMN `folderId` TEXT")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_VaultVideo_folderId` ON `VaultVideo` (`folderId`)"
+                )
+            }
+        }
 
         @Volatile
         private var instance: LiquidDatabase? = null
@@ -50,6 +86,7 @@ abstract class LiquidDatabase : RoomDatabase() {
                         LiquidDatabase::class.java,
                         DATABASE_NAME
                     )
+                        .addMigrations(MIGRATION_1_2)
                         .fallbackToDestructiveMigration()
                         .build()
                         .also { instance = it }

@@ -2,6 +2,7 @@ package com.github.wangbo96.liquidplayer.player
 
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.model.AspectRatioMode
+import com.github.wangbo96.liquidplayer.design.model.PlayerGestureHintUi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -216,6 +217,151 @@ class PlayerCoreUnitTest {
         assertEquals(GestureIndicator.ScreenLockedHint, controller.state.value.indicator)
         controller.onLongPressStart(callbacks)
         assertEquals(1.0f, longPressSpeed, 0.001f)
+    }
+
+    @Test
+    fun `横向滑动快进退松手时先提交目标进度再清除预览提示避免进度条回弹`() {
+        val controller = PlayerGestureController(PlayerGestureConfig(seekEnabled = true))
+        var indicatorDuringSeekCallback: GestureIndicator? = null
+        var committedPositionMs = -1L
+
+        val callbacks = object : PlayerGestureCallbacks {
+            override fun onSingleTap() = Unit
+            override fun onTogglePlayPause() = Unit
+            override fun onSeekTo(positionMs: Long) {
+                committedPositionMs = positionMs
+                indicatorDuringSeekCallback = controller.state.value.indicator
+            }
+            override fun onSeekBy(deltaMs: Long) = Unit
+            override fun onBrightnessChange(brightness: Float) = Unit
+            override fun onVolumeChange(volumeFraction: Float, volumeIndex: Int, maxVolume: Int) = Unit
+            override fun onLongPressSpeedStart(speed: Float) = Unit
+            override fun onLongPressSpeedEnd() = Unit
+            override fun getCurrentPositionMs(): Long = 30_000L
+            override fun getDurationMs(): Long = 120_000L
+            override fun getCurrentBrightness(): Float = 0.5f
+            override fun getCurrentVolume(): Pair<Int, Int> = 5 to 15
+        }
+
+        controller.onDragStart(startX = 200f, startY = 400f, viewportHeight = 1000f, callbacks = callbacks)
+        controller.onDragUpdate(
+            deltaX = 250f,
+            deltaY = 0f,
+            viewportWidth = 1000f,
+            viewportHeight = 1000f,
+            touchSlopPx = 12f,
+            callbacks = callbacks,
+        )
+
+        val seekHint = controller.state.value.indicator.toPlayerGestureHintUi() as PlayerGestureHintUi.SeekDelta
+        assertEquals(60_000L, seekHint.targetPositionMs)
+        assertEquals(120_000L, seekHint.durationMs)
+        assertEquals(30_000L, seekHint.deltaMs)
+
+        controller.onDragEnd(commitSeek = true, callbacks = callbacks)
+        assertEquals(60_000L, committedPositionMs)
+        assertTrue(indicatorDuringSeekCallback is GestureIndicator.SeekPreview)
+        assertEquals(GestureIndicator.None, controller.state.value.indicator)
+    }
+
+    @Test
+    fun `横向滑动快进退在拖动过程中实时触发画面预览并在松手或取消时正确收尾`() {
+        val controller = PlayerGestureController(PlayerGestureConfig(seekEnabled = true))
+        var scrubStartCount = 0
+        val scrubUpdates = mutableListOf<Long>()
+        var scrubEndResult: Pair<Long, Boolean>? = null
+
+        val callbacks = object : PlayerGestureCallbacks {
+            override fun onSingleTap() = Unit
+            override fun onTogglePlayPause() = Unit
+            override fun onSeekTo(positionMs: Long) = Unit
+            override fun onSeekBy(deltaMs: Long) = Unit
+            override fun onBrightnessChange(brightness: Float) = Unit
+            override fun onVolumeChange(volumeFraction: Float, volumeIndex: Int, maxVolume: Int) = Unit
+            override fun onLongPressSpeedStart(speed: Float) = Unit
+            override fun onLongPressSpeedEnd() = Unit
+            override fun getCurrentPositionMs(): Long = 40_000L
+            override fun getDurationMs(): Long = 200_000L
+            override fun getCurrentBrightness(): Float = 0.5f
+            override fun getCurrentVolume(): Pair<Int, Int> = 5 to 15
+
+            override fun onSeekScrubStart() {
+                scrubStartCount++
+            }
+
+            override fun onSeekScrubUpdate(positionMs: Long) {
+                scrubUpdates.add(positionMs)
+            }
+
+            override fun onSeekScrubEnd(positionMs: Long, commit: Boolean) {
+                scrubEndResult = positionMs to commit
+            }
+        }
+
+        // 1. 连续两次横滑更新：只启动一次 Scrubbing，每次移动都实时下发目标进度
+        controller.onDragStart(startX = 300f, startY = 400f, viewportHeight = 1000f, callbacks = callbacks)
+        controller.onDragUpdate(
+            deltaX = 100f,
+            deltaY = 2f,
+            viewportWidth = 1000f,
+            viewportHeight = 1000f,
+            touchSlopPx = 12f,
+            callbacks = callbacks,
+        )
+        controller.onDragUpdate(
+            deltaX = 150f,
+            deltaY = 0f,
+            viewportWidth = 1000f,
+            viewportHeight = 1000f,
+            touchSlopPx = 12f,
+            callbacks = callbacks,
+        )
+
+        assertEquals(1, scrubStartCount)
+        assertEquals(listOf(58_000L, 85_000L), scrubUpdates)
+        assertEquals(null, scrubEndResult)
+
+        // 正常松手提交
+        controller.onDragEnd(commitSeek = true, callbacks = callbacks)
+        assertEquals(85_000L to true, scrubEndResult)
+        assertEquals(GestureIndicator.None, controller.state.value.indicator)
+
+        // 2. 拖动中途被取消（例如切到双指缩放）：应以 commit=false 通知播放器退出预览并回退起点
+        scrubStartCount = 0
+        scrubUpdates.clear()
+        scrubEndResult = null
+        controller.onDragStart(startX = 300f, startY = 400f, viewportHeight = 1000f, callbacks = callbacks)
+        controller.onDragUpdate(
+            deltaX = -100f,
+            deltaY = 0f,
+            viewportWidth = 1000f,
+            viewportHeight = 1000f,
+            touchSlopPx = 12f,
+            callbacks = callbacks,
+        )
+        controller.onDragEnd(commitSeek = false, callbacks = callbacks)
+        assertEquals(1, scrubStartCount)
+        assertEquals(listOf(22_000L), scrubUpdates)
+        assertEquals(22_000L to false, scrubEndResult)
+    }
+
+    @Test
+    fun `拖动预览位置钳制与步长去抖动正确保护片尾并过滤微小抖动`() {
+        // 1. 普通时长视频拖到片尾时保留 250ms 安全边距，避免触发 STATE_ENDED 卡住预览出帧
+        assertEquals(59_750L, LiquidPlayerController.computeScrubPreviewPositionMs(60_000L, 60_000L))
+        assertEquals(30_000L, LiquidPlayerController.computeScrubPreviewPositionMs(30_000L, 60_000L))
+        assertEquals(0L, LiquidPlayerController.computeScrubPreviewPositionMs(-500L, 60_000L))
+
+        // 极短视频按 10% 尾边距保护，不会出现负数
+        assertEquals(720L, LiquidPlayerController.computeScrubPreviewPositionMs(800L, 800L))
+
+        // 2. 首帧必派发；极小抖动被过滤；达到最小步长或触及起止边界时立即派发
+        assertTrue(LiquidPlayerController.shouldDispatchScrubSeek(10_000L, -1L, 60_000L))
+        assertFalse(LiquidPlayerController.shouldDispatchScrubSeek(10_000L, 10_000L, 60_000L))
+        assertFalse(LiquidPlayerController.shouldDispatchScrubSeek(10_050L, 10_000L, 60_000L))
+        assertTrue(LiquidPlayerController.shouldDispatchScrubSeek(10_150L, 10_000L, 60_000L))
+        assertTrue(LiquidPlayerController.shouldDispatchScrubSeek(0L, 20L, 60_000L))
+        assertTrue(LiquidPlayerController.shouldDispatchScrubSeek(59_750L, 59_720L, 60_000L))
     }
 
     @Test

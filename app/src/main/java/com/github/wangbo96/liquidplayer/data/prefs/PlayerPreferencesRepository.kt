@@ -281,6 +281,29 @@ class PlayerPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.VAULT_BIOMETRIC_ENABLED] = enabled }
     }
 
+    /**
+     * 记录用户是否关闭了保险箱“安全存储提醒”卡片；设为 true 后不再提醒。
+     */
+    suspend fun setVaultStorageNoticeDismissed(dismissed: Boolean) {
+        dataStore.edit { it[Keys.VAULT_STORAGE_NOTICE_DISMISSED] = dismissed }
+    }
+
+    // endregion
+
+    // region 应用自更新偏好
+
+    suspend fun setAutoCheckUpdate(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_CHECK_UPDATE] = enabled }
+    }
+
+    suspend fun setLastUpdateCheckTimeMs(timestampMs: Long) {
+        dataStore.edit { it[Keys.LAST_UPDATE_CHECK_TIME_MS] = timestampMs }
+    }
+
+    suspend fun setIgnoredUpdateVersionCode(versionCode: Int) {
+        dataStore.edit { it[Keys.IGNORED_UPDATE_VERSION_CODE] = versionCode }
+    }
+
     // endregion
 
     private fun mapToPlayerPreferences(prefs: Preferences): PlayerPreferences {
@@ -320,7 +343,11 @@ class PlayerPreferencesRepository(context: Context) {
             gestures = readGesturePreferences(prefs),
             subtitleStyle = readSubtitleStylePreferences(prefs),
             hideVaultEntry = prefs[Keys.HIDE_VAULT_ENTRY] ?: false,
-            vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: true
+            vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: true,
+            vaultStorageNoticeDismissed = prefs[Keys.VAULT_STORAGE_NOTICE_DISMISSED] ?: false,
+            autoCheckUpdate = prefs[Keys.AUTO_CHECK_UPDATE] ?: true,
+            lastUpdateCheckTimeMs = prefs[Keys.LAST_UPDATE_CHECK_TIME_MS] ?: 0L,
+            ignoredUpdateVersionCode = prefs[Keys.IGNORED_UPDATE_VERSION_CODE] ?: 0
         )
     }
 
@@ -429,5 +456,10 @@ class PlayerPreferencesRepository(context: Context) {
 
         val HIDE_VAULT_ENTRY = booleanPreferencesKey("hide_vault_entry")
         val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
+        val VAULT_STORAGE_NOTICE_DISMISSED = booleanPreferencesKey("vault_storage_notice_dismissed")
+
+        val AUTO_CHECK_UPDATE = booleanPreferencesKey("auto_check_update")
+        val LAST_UPDATE_CHECK_TIME_MS = longPreferencesKey("last_update_check_time_ms")
+        val IGNORED_UPDATE_VERSION_CODE = intPreferencesKey("ignored_update_version_code")
     }
 }

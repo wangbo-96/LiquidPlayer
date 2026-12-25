@@ -13,6 +13,8 @@ import android.provider.MediaStore
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Size
+import com.github.wangbo96.liquidplayer.data.db.VaultFolderDao
+import com.github.wangbo96.liquidplayer.data.db.VaultFolderEntity
 import com.github.wangbo96.liquidplayer.data.db.VaultVideoDao
 import com.github.wangbo96.liquidplayer.data.db.VaultVideoEntity
 import kotlinx.coroutines.Dispatchers
@@ -548,6 +550,7 @@ class VaultCryptoStorage(
     context: Context,
     private val vaultVideoDao: VaultVideoDao? = null,
     private val keyWrapper: VaultKeyWrapper = AndroidKeyStoreVaultKeyWrapper(),
+    private val vaultFolderDao: VaultFolderDao? = null,
 ) {
     private val appContext = context.applicationContext
     private val vaultDir: File = File(appContext.filesDir, VAULT_DIR_NAME)
@@ -624,8 +627,14 @@ class VaultCryptoStorage(
         mimeType: String = guessVideoMimeType(displayName),
         width: Int = 0,
         height: Int = 0,
+        targetFolderId: String? = null,
     ): VaultImportResult = withContext(Dispatchers.IO) {
         ensureVaultDirectories()
+
+        // 校验目标文件夹是否仍然有效，若已被删除则自动回落至保险箱根目录
+        val resolvedFolderId = targetFolderId?.takeIf { id ->
+            id.isNotBlank() && (vaultFolderDao == null || vaultFolderDao.getById(id) != null)
+        }
 
         val vaultId = UUID.randomUUID().toString()
         val encryptedFileName = "$vaultId$ENCRYPTED_FILE_EXTENSION"
@@ -671,6 +680,7 @@ class VaultCryptoStorage(
             importedAtMs = System.currentTimeMillis(),
             lastPositionMs = 0L,
             lastPlayedAtMs = 0L,
+            folderId = resolvedFolderId,
         )
 
         try {
@@ -712,6 +722,7 @@ class VaultCryptoStorage(
                     mimeType = item.mimeType,
                     width = item.width,
                     height = item.height,
+                    targetFolderId = item.targetFolderId,
                 )
                 imported.add(result.entity)
                 if (result.pendingDeleteUri != null) {
@@ -796,6 +807,214 @@ class VaultCryptoStorage(
             vaultVideoDao?.deleteByIds(deletedIds)
         }
         deletedIds.size
+    }
+
+    /**
+     * 在保险箱指定上级目录 [parentFolderId]（为空代表根目录）下新建文件夹。
+     */
+    suspend fun createFolder(
+        name: String,
+        parentFolderId: String? = null,
+    ): VaultFolderEntity = withContext(Dispatchers.IO) {
+        val folderDao = checkNotNull(vaultFolderDao) { "未配置保险箱文件夹数据访问对象" }
+        val validationError = VaultFolderTreeHelper.validateFolderName(name)
+        if (validationError != null) {
+            throw IllegalArgumentException(validationError)
+        }
+        val cleanName = VaultFolderTreeHelper.normalizeFolderName(name)
+
+        if (!parentFolderId.isNullOrBlank()) {
+            val parent = folderDao.getById(parentFolderId)
+                ?: throw IllegalArgumentException("目标上级文件夹不存在")
+            if (parent.folderId.isBlank()) {
+                throw IllegalArgumentException("目标上级文件夹无效")
+            }
+        }
+
+        val normalizedParentId = parentFolderId?.takeIf { it.isNotBlank() }
+        val duplicateCount = folderDao.countSiblingWithName(
+            parentFolderId = normalizedParentId,
+            name = cleanName,
+        )
+        if (duplicateCount > 0) {
+            throw IllegalArgumentException("当前目录已存在同名文件夹「$cleanName」")
+        }
+
+        val now = System.currentTimeMillis()
+        val folder = VaultFolderEntity(
+            folderId = UUID.randomUUID().toString(),
+            name = cleanName,
+            parentFolderId = normalizedParentId,
+            createdAtMs = now,
+            updatedAtMs = now,
+        )
+        folderDao.upsert(folder)
+        folder
+    }
+
+    /**
+     * 重命名保险箱文件夹（校验名称合法性与同级目录防重名）。
+     */
+    suspend fun renameFolder(
+        folderId: String,
+        newName: String,
+    ): VaultFolderEntity = withContext(Dispatchers.IO) {
+        val folderDao = checkNotNull(vaultFolderDao) { "未配置保险箱文件夹数据访问对象" }
+        val existing = folderDao.getById(folderId)
+            ?: throw IllegalArgumentException("要重命名的文件夹不存在")
+
+        val validationError = VaultFolderTreeHelper.validateFolderName(newName)
+        if (validationError != null) {
+            throw IllegalArgumentException(validationError)
+        }
+        val cleanName = VaultFolderTreeHelper.normalizeFolderName(newName)
+        val duplicateCount = folderDao.countSiblingWithName(
+            parentFolderId = existing.parentFolderId,
+            name = cleanName,
+            excludeFolderId = folderId,
+        )
+        if (duplicateCount > 0) {
+            throw IllegalArgumentException("同级目录已存在同名文件夹「$cleanName」")
+        }
+
+        val now = System.currentTimeMillis()
+        folderDao.rename(folderId = folderId, newName = cleanName, updatedAtMs = now)
+        existing.copy(name = cleanName, updatedAtMs = now)
+    }
+
+    /**
+     * 将文件夹移动到新的上级目录 [targetParentId]（为空表示移回保险箱根目录），自动拦截循环嵌套与重名冲突。
+     */
+    suspend fun moveFolder(
+        folderId: String,
+        targetParentId: String?,
+    ) = withContext(Dispatchers.IO) {
+        val folderDao = checkNotNull(vaultFolderDao) { "未配置保险箱文件夹数据访问对象" }
+        val allFolders = folderDao.getAll()
+        val targetFolder = allFolders.firstOrNull { it.folderId == folderId }
+            ?: throw IllegalArgumentException("要移动的文件夹不存在")
+
+        val normalizedTargetParent = targetParentId?.takeIf { it.isNotBlank() }
+        if (targetFolder.parentFolderId == normalizedTargetParent) {
+            return@withContext
+        }
+        if (!VaultFolderTreeHelper.canMoveFolder(allFolders, folderId, normalizedTargetParent)) {
+            throw IllegalArgumentException("不能将文件夹移动到自身或其子文件夹下")
+        }
+
+        val duplicateCount = folderDao.countSiblingWithName(
+            parentFolderId = normalizedTargetParent,
+            name = targetFolder.name,
+            excludeFolderId = folderId,
+        )
+        if (duplicateCount > 0) {
+            throw IllegalArgumentException("目标目录已存在同名文件夹「${targetFolder.name}」")
+        }
+
+        folderDao.moveFolder(
+            folderId = folderId,
+            newParentFolderId = normalizedTargetParent,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+    }
+
+    /**
+     * 批量将保险箱加密视频移动到指定文件夹（[targetFolderId] 为空表示移回保险箱根目录）。
+     * 仅更新数据库目录索引，不搬迁物理密文，毫秒级完成且不破坏播放链接。
+     */
+    suspend fun moveVideosToFolder(
+        vaultIds: List<String>,
+        targetFolderId: String?,
+    ): Int = withContext(Dispatchers.IO) {
+        if (vaultIds.isEmpty()) {
+            return@withContext 0
+        }
+        val videoDao = checkNotNull(vaultVideoDao) { "未配置保险箱视频数据访问对象" }
+        val normalizedTarget = targetFolderId?.takeIf { it.isNotBlank() }
+        if (normalizedTarget != null) {
+            val folderDao = checkNotNull(vaultFolderDao) { "未配置保险箱文件夹数据访问对象" }
+            if (folderDao.getById(normalizedTarget) == null) {
+                throw IllegalArgumentException("目标文件夹不存在")
+            }
+        }
+        videoDao.updateFolderForVideos(vaultIds = vaultIds, targetFolderId = normalizedTarget)
+    }
+
+    /**
+     * 仅删除文件夹但安全保留全部内容：
+     * 将该文件夹下的视频与子文件夹全部上移至原上级目录（或根目录）；若上移的子文件夹与上级目录重名则自动追加序号。
+     */
+    suspend fun deleteFolderKeepVideos(folderId: String) = withContext(Dispatchers.IO) {
+        val folderDao = checkNotNull(vaultFolderDao) { "未配置保险箱文件夹数据访问对象" }
+        val allFolders = folderDao.getAll()
+        val targetFolder = allFolders.firstOrNull { it.folderId == folderId } ?: return@withContext
+        val parentId = targetFolder.parentFolderId
+        val now = System.currentTimeMillis()
+
+        // 检查将被上移的直接子文件夹是否与上级目录已有文件夹重名，避免上移后出现同级重名
+        val existingParentSiblingNames = allFolders
+            .filter { it.parentFolderId == parentId && it.folderId != folderId }
+            .map { it.name }
+            .toMutableSet()
+        val directChildren = allFolders.filter { it.parentFolderId == folderId }
+        for (child in directChildren) {
+            val resolvedName = VaultFolderTreeHelper.resolveUniqueSiblingName(
+                baseName = child.name,
+                existingSiblingNames = existingParentSiblingNames,
+            )
+            existingParentSiblingNames.add(resolvedName)
+            if (resolvedName != child.name) {
+                folderDao.rename(folderId = child.folderId, newName = resolvedName, updatedAtMs = now)
+            }
+        }
+
+        folderDao.deleteFolderAndReparentContents(
+            folderId = folderId,
+            targetParentId = parentId,
+            updatedAtMs = now,
+        )
+    }
+
+    /**
+     * 彻底删除指定文件夹及其全部子文件夹与加密视频（先物理擦除密文与缩略图，确认清理成功后再删目录索引）。
+     */
+    suspend fun deleteFolderWithContents(folderId: String): Int = withContext(Dispatchers.IO) {
+        val folderDao = checkNotNull(vaultFolderDao) { "未配置保险箱文件夹数据访问对象" }
+        val videoDao = checkNotNull(vaultVideoDao) { "未配置保险箱视频数据访问对象" }
+
+        val allFolders = folderDao.getAll()
+        if (allFolders.none { it.folderId == folderId }) {
+            return@withContext 0
+        }
+        val subtreeFolderIds = VaultFolderTreeHelper.collectSubtreeFolderIds(allFolders, folderId).toList()
+        val subtreeVideos = videoDao.getByFolderIds(subtreeFolderIds)
+
+        val deletedVideoCount = if (subtreeVideos.isNotEmpty()) {
+            deleteVaultVideos(subtreeVideos)
+        } else {
+            0
+        }
+        if (deletedVideoCount < subtreeVideos.size) {
+            throw IOException("部分加密视频未能彻底删除，已保留原文件夹结构以防文件失联")
+        }
+
+        folderDao.deleteByIds(subtreeFolderIds)
+        deletedVideoCount
+    }
+
+    /**
+     * 查询指定文件夹及其全部子文件夹内的所有私密视频（用于一键将整个文件夹解密导回相册）。
+     */
+    suspend fun getVideosInFolderTree(folderId: String): List<VaultVideoEntity> = withContext(Dispatchers.IO) {
+        val folderDao = checkNotNull(vaultFolderDao) { "未配置保险箱文件夹数据访问对象" }
+        val videoDao = checkNotNull(vaultVideoDao) { "未配置保险箱视频数据访问对象" }
+
+        val allFolders = folderDao.getAll()
+        if (allFolders.none { it.folderId == folderId }) {
+            return@withContext emptyList()
+        }
+        val subtreeFolderIds = VaultFolderTreeHelper.collectSubtreeFolderIds(allFolders, folderId).toList()
+        videoDao.getByFolderIds(subtreeFolderIds)
     }
 
     /**
@@ -1113,6 +1332,7 @@ class VaultCryptoStorage(
         val mimeType: String = "",
         val width: Int = 0,
         val height: Int = 0,
+        val targetFolderId: String? = null,
     )
 
     companion object {

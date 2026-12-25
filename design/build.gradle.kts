@@ -18,6 +18,11 @@ android {
         buildConfig = false
     }
 
+    lint {
+        // 发版打包时跳过耗时的全量 Lint 阻断，需要检查时手动执行 gradlew lint
+        checkReleaseBuilds = false
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
@@ -42,7 +47,7 @@ dependencies {
     api(libs.compose.ui.tooling.preview)
     api(libs.compose.foundation)
     api(libs.compose.material3)
-    api(libs.compose.material.icons.extended)
+    api(libs.compose.material.icons.core)
     api(libs.kyant.backdrop)
     api(libs.coil.compose)
     api(libs.coil.video)

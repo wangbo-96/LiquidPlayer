@@ -7,6 +7,7 @@ import com.github.wangbo96.liquidplayer.cast.DlnaCastSessionState
 import com.github.wangbo96.liquidplayer.cast.DlnaDevice
 import com.github.wangbo96.liquidplayer.data.db.PlayHistoryEntity
 import com.github.wangbo96.liquidplayer.data.db.PlaylistSummaryRow
+import com.github.wangbo96.liquidplayer.data.db.VaultFolderEntity
 import com.github.wangbo96.liquidplayer.data.db.VaultVideoEntity
 import com.github.wangbo96.liquidplayer.data.media.FolderSummary
 import com.github.wangbo96.liquidplayer.data.media.VideoItem
@@ -41,6 +42,7 @@ import com.github.wangbo96.liquidplayer.design.model.ScreenshotNamingMode as UiS
 import com.github.wangbo96.liquidplayer.design.model.SortDirection
 import com.github.wangbo96.liquidplayer.design.model.SubtitleAlignment as UiSubtitleAlignment
 import com.github.wangbo96.liquidplayer.design.model.SubtitleStyleUi
+import com.github.wangbo96.liquidplayer.design.model.VaultFolderUi
 import com.github.wangbo96.liquidplayer.design.model.VaultVideoUi
 import com.github.wangbo96.liquidplayer.design.model.VideoItemUi
 import com.github.wangbo96.liquidplayer.design.model.VideoSortField
@@ -53,6 +55,7 @@ import com.github.wangbo96.liquidplayer.player.ScreenshotFormat as PlayerScreens
 import com.github.wangbo96.liquidplayer.player.ScreenshotNamingRule
 import com.github.wangbo96.liquidplayer.vault.VaultCipherDataSource
 import com.github.wangbo96.liquidplayer.vault.VaultCryptoStorage
+import com.github.wangbo96.liquidplayer.vault.VaultFolderMetrics
 import java.io.File
 
 /**
@@ -368,6 +371,27 @@ fun VaultVideoEntity.toUiVaultVideo(storage: VaultCryptoStorage): VaultVideoUi {
         height = height,
         addedAtMs = importedAtMs,
         thumbnailPath = thumbFile?.absolutePath,
+        folderId = folderId,
+    )
+}
+
+fun VaultFolderEntity.toUiVaultFolder(
+    metrics: VaultFolderMetrics?,
+    storage: VaultCryptoStorage,
+    depth: Int = 0,
+): VaultFolderUi {
+    val coverThumbPath = metrics?.coverVideo?.let { storage.resolveThumbnailFile(it)?.absolutePath }
+    return VaultFolderUi(
+        id = folderId,
+        name = name,
+        parentFolderId = parentFolderId,
+        depth = depth,
+        directSubFolderCount = metrics?.directSubFolderCount ?: 0,
+        totalVideoCount = metrics?.totalVideoCount ?: 0,
+        totalSizeBytes = metrics?.totalSizeBytes ?: 0L,
+        coverThumbnailPath = coverThumbPath,
+        createdAtMs = createdAtMs,
+        updatedAtMs = updatedAtMs,
     )
 }
 
@@ -408,6 +432,7 @@ fun PlayerPreferences.toAppSettingsUi(
     context: Context,
     hasVaultPin: Boolean,
     biometricAvailable: Boolean,
+    isCheckingUpdate: Boolean = false,
 ): AppSettingsUi {
     val uiTier = glassTier.toUiGlassTier()
     val autoResolved = if (uiTier == GlassRenderTier.Auto) {
@@ -449,6 +474,8 @@ fun PlayerPreferences.toAppSettingsUi(
         biometricVaultAvailable = biometricAvailable,
         biometricVaultEnabled = vaultBiometricEnabled,
         hideVaultEntrance = hideVaultEntry,
+        autoCheckUpdate = autoCheckUpdate,
+        isCheckingUpdate = isCheckingUpdate,
         appVersionName = BuildConfig.VERSION_NAME,
         appVersionCode = BuildConfig.VERSION_CODE,
     )

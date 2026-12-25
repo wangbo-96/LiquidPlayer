@@ -37,6 +37,7 @@ class AppContainer(context: Context) {
         VaultCryptoStorage(
             context = appContext,
             vaultVideoDao = database.vaultVideoDao(),
+            vaultFolderDao = database.vaultFolderDao(),
         )
     }
 

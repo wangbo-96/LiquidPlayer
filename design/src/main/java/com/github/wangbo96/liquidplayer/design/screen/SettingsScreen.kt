@@ -16,14 +16,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronRight
+import com.github.wangbo96.liquidplayer.design.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FolderOff
+import com.github.wangbo96.liquidplayer.design.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PlayCircleOutline
-import androidx.compose.material.icons.rounded.TouchApp
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Palette
+import com.github.wangbo96.liquidplayer.design.icons.rounded.PlayCircleOutline
+import com.github.wangbo96.liquidplayer.design.icons.rounded.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -110,6 +110,10 @@ data class SettingsCallbacks(
     val onOpenVaultPinSettings: () -> Unit = {},
     val onToggleBiometricVault: (Boolean) -> Unit = {},
     val onToggleHideVaultEntrance: (Boolean) -> Unit = {},
+
+    // 关于与检查更新
+    val onCheckForUpdate: () -> Unit = {},
+    val onToggleAutoCheckUpdate: (Boolean) -> Unit = {},
 )
 
 /**
@@ -582,6 +586,35 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Info,
                     title = liquidText("关于 Liquid Player", "About Liquid Player"),
                 ) {
+                    SettingsOptionRow(
+                        title = liquidText("检查更新", "Check for Updates"),
+                        subtitle = if (state.isCheckingUpdate) {
+                            liquidText("正在连接 GitHub 获取最新版本…", "Checking GitHub Releases…")
+                        } else {
+                            liquidText("从 GitHub Releases 获取签名安装包并自动校验", "Fetch & verify signed APK from GitHub Releases")
+                        },
+                        value = if (state.isCheckingUpdate) {
+                            liquidText("检查中…", "Checking…")
+                        } else {
+                            "v${state.appVersionName}"
+                        },
+                        onClick = {
+                            if (!state.isCheckingUpdate) {
+                                callbacks.onCheckForUpdate()
+                            }
+                        },
+                    )
+                    LiquidGlassDivider()
+                    SettingsSwitchRow(
+                        title = liquidText("自动检查更新", "Auto Check for Updates"),
+                        subtitle = liquidText(
+                            "开启后每 24 小时启动时静默检查新版本",
+                            "Silently check for updates every 24 hours on launch",
+                        ),
+                        checked = state.autoCheckUpdate,
+                        onCheckedChange = callbacks.onToggleAutoCheckUpdate,
+                    )
+                    LiquidGlassDivider()
                     SettingsOptionRow(
                         title = liquidText("应用版本", "Version"),
                         value = "${state.appVersionName} (${state.appVersionCode})",

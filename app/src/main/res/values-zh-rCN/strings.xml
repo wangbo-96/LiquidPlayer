@@ -153,7 +153,7 @@
     <!-- 私密视频保险箱 -->
     <string name="vault_title">私密保险箱</string>
     <string name="vault_setup_pin_title">设置保险箱密码</string>
-    <string name="vault_setup_pin_desc">请设置 4 至 6 位数字 PIN 码以保护私密视频。</string>
+    <string name="vault_setup_pin_desc">请设置 4 位数字 PIN 码以保护私密视频。</string>
     <string name="vault_confirm_pin_title">再次确认密码</string>
     <string name="vault_enter_pin_title">解锁私密保险箱</string>
     <string name="vault_change_pin">修改保险箱密码</string>

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,34 +26,34 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material.icons.automirrored.rounded.ViewList
-import androidx.compose.material.icons.rounded.AccountTree
+import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.PlaylistAdd
+import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.PlaylistPlay
+import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.Sort
+import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.ViewList
+import com.github.wangbo96.liquidplayer.design.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.ChevronRight
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Cast
+import com.github.wangbo96.liquidplayer.design.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DriveFileRenameOutline
-import androidx.compose.material.icons.rounded.EnhancedEncryption
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderOff
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.History
+import com.github.wangbo96.liquidplayer.design.icons.rounded.DeleteOutline
+import com.github.wangbo96.liquidplayer.design.icons.rounded.DriveFileRenameOutline
+import com.github.wangbo96.liquidplayer.design.icons.rounded.EnhancedEncryption
+import com.github.wangbo96.liquidplayer.design.icons.rounded.ExpandLess
+import com.github.wangbo96.liquidplayer.design.icons.rounded.ExpandMore
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Folder
+import com.github.wangbo96.liquidplayer.design.icons.rounded.FolderOff
+import com.github.wangbo96.liquidplayer.design.icons.rounded.GridView
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Headphones
+import com.github.wangbo96.liquidplayer.design.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Movie
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.VisibilityOff
+import com.github.wangbo96.liquidplayer.design.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -144,7 +143,6 @@ data class VideoLibraryUiState(
     val hideVaultEntrance: Boolean = false,
     val recentPlays: List<RecentPlayUi> = emptyList(),
     val recentSectionExpanded: Boolean = true,
-    val lastPlayedVideo: VideoItemUi? = null,
     val videos: List<VideoItemUi> = emptyList(),
     val folders: List<FolderItemUi> = emptyList(),
     val currentFolderPath: String? = null,
@@ -171,7 +169,6 @@ data class VideoLibraryCallbacks(
     val onRequestStoragePermission: () -> Unit = {},
     val onOpenPrivateVault: () -> Unit = {},
     val onPlayVideo: (video: VideoItemUi, queue: List<VideoItemUi>) -> Unit = { _, _ -> },
-    val onResumeLastVideo: (VideoItemUi) -> Unit = {},
     val onPlayInBackgroundAudio: (VideoItemUi) -> Unit = {},
     val onCastVideo: (VideoItemUi) -> Unit = {},
     val onRenameVideo: (video: VideoItemUi, newName: String) -> Unit = { _, _ -> },
@@ -195,7 +192,7 @@ data class VideoLibraryCallbacks(
  * 【视频】主界面：
  * - 顶部悬浮液态顶栏支持长按标题隐藏唤醒私密保险箱，右上角提供搜索、视图切换、8 维排序与小锁入口；
  * - 顶部分段液态胶囊切换「全部视频 / 文件夹 / 片单」，支持列表/完整文件名/网格、平铺/树状目录钻取；
- * - 全部视频列表卡片严格采用 120Hz 零离屏 [LightweightGlassCard]，悬浮分段条与快捷续播按钮实时折射底部滚动画面。
+ * - 全部视频列表卡片严格采用 120Hz 零离屏 [LightweightGlassCard]，悬浮顶栏与分段条实时折射底部滚动画面。
  */
 @Composable
 fun VideoLibraryScreen(
@@ -454,14 +451,14 @@ fun VideoLibraryScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // 1. 底层可滚动内容区（录制进 listBackdrop 供顶栏、分段胶囊与快捷续播按钮实时折射）
+        // 1. 底层可滚动内容区（录制进 listBackdrop 供顶栏与分段胶囊实时折射）
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (listBackdrop != null) Modifier.layerBackdrop(listBackdrop) else Modifier),
         ) {
             val topContentPad = if (inFolderDetail || inPlaylistDetail || state.isSearchActive) 108.dp else 160.dp
-            val bottomContentPad = bottomClearance + 72.dp
+            val bottomContentPad = bottomClearance + 24.dp
 
             when {
                 !state.hasStoragePermission -> {
@@ -686,22 +683,6 @@ fun VideoLibraryScreen(
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
-        }
-
-        // 3. 右下角悬浮快捷续播按钮（位于底栏之上）
-        val quickResume = state.lastPlayedVideo
-        if (quickResume != null && state.hasStoragePermission && !state.isSearchActive) {
-            LiquidCapsuleButton(
-                text = liquidText("继续播放", "Resume"),
-                icon = Icons.Rounded.PlayArrow,
-                onClick = { callbacks.onResumeLastVideo(quickResume) },
-                emphasized = true,
-                backdrop = chromeBackdrop,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 20.dp, bottom = bottomClearance + 6.dp),
-            )
         }
     }
 
