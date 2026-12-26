@@ -113,6 +113,8 @@ data class PlayerControllerState(
     val playbackSpeed: Float = 1.0f,
     val effectiveSpeed: Float = 1.0f,
     val isTemporarySpeedActive: Boolean = false,
+    val isSpeedLockedByGesture: Boolean = false,
+    val speedBeforeGestureLock: Float? = null,
     val volume: Float = 1.0f,
     val repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF,
     val autoPlayNext: Boolean = true,
@@ -171,6 +173,8 @@ class LiquidPlayerController(
     private var normalPlaybackSpeed: Float = 1.0f
     private var temporaryPlaybackSpeed: Float = 2.0f
     private var isTemporarySpeedActive: Boolean = false
+    /** 由长按 2x 下滑锁定前的原倍速；非空表示当前正处于手势锁定倍速状态 */
+    private var speedBeforeTemporaryLock: Float? = null
     private var repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF
     private var autoPlayNext: Boolean = true
     private var stopAfterCurrentVideo: Boolean = false
@@ -635,10 +639,11 @@ class LiquidPlayerController(
     }
 
     /**
-     * 设置常规播放倍速（支持 0.25x - 4.0x）。
+     * 设置常规播放倍速（支持 0.25x - 4.0x），同时解除由长按手势锁定的倍速状态。
      */
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(MIN_SPEED, MAX_SPEED)
+        speedBeforeTemporaryLock = null
         normalPlaybackSpeed = clamped
         if (!isTemporarySpeedActive && !isReleased) {
             exoPlayer.playbackParameters = PlaybackParameters(clamped)
@@ -667,6 +672,41 @@ class LiquidPlayerController(
             exoPlayer.playbackParameters = PlaybackParameters(normalPlaybackSpeed)
         }
         refreshSnapshot()
+    }
+
+    /**
+     * 长按 2x 下滑锁定倍速：将临时倍速原地转为当前播放倍速并记住原倍速，全程保持平滑播放不回落抖动。
+     */
+    fun lockTemporarySpeed(speed: Float = temporaryPlaybackSpeed) {
+        if (isReleased) return
+        val targetSpeed = speed.coerceIn(MIN_SPEED, MAX_SPEED)
+        if (speedBeforeTemporaryLock == null) {
+            // 若锁定前原本就已是相同倍速，则一键恢复目标回退至 1.0x
+            speedBeforeTemporaryLock = if (abs(normalPlaybackSpeed - targetSpeed) > 0.01f) {
+                normalPlaybackSpeed
+            } else {
+                1.0f
+            }
+        }
+        normalPlaybackSpeed = targetSpeed
+        isTemporarySpeedActive = false
+        exoPlayer.playbackParameters = PlaybackParameters(targetSpeed)
+        refreshSnapshot()
+    }
+
+    /**
+     * 解除长按手势锁定的倍速并恢复至锁定前的原倍速。
+     * @return 恢复后的实际播放倍速。
+     */
+    fun unlockGestureLockedSpeed(): Float {
+        val restoreSpeed = (speedBeforeTemporaryLock ?: 1.0f).coerceIn(MIN_SPEED, MAX_SPEED)
+        speedBeforeTemporaryLock = null
+        normalPlaybackSpeed = restoreSpeed
+        if (!isTemporarySpeedActive && !isReleased) {
+            exoPlayer.playbackParameters = PlaybackParameters(restoreSpeed)
+        }
+        refreshSnapshot()
+        return restoreSpeed
     }
 
     fun setVolume(volume: Float) {
@@ -1113,6 +1153,8 @@ class LiquidPlayerController(
             playbackSpeed = normalPlaybackSpeed,
             effectiveSpeed = getTargetPlaybackSpeed(),
             isTemporarySpeedActive = isTemporarySpeedActive,
+            isSpeedLockedByGesture = speedBeforeTemporaryLock != null,
+            speedBeforeGestureLock = speedBeforeTemporaryLock,
             volume = exoPlayer.volume,
             repeatMode = repeatMode,
             autoPlayNext = autoPlayNext,

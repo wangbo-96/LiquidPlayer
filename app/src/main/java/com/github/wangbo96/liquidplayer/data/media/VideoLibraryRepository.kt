@@ -22,6 +22,7 @@ import com.github.wangbo96.liquidplayer.data.db.PlaylistSummaryRow
 import com.github.wangbo96.liquidplayer.data.prefs.PlayerPreferences
 import com.github.wangbo96.liquidplayer.data.prefs.SortOrder
 import com.github.wangbo96.liquidplayer.data.prefs.VideoSortBy
+import com.github.wangbo96.liquidplayer.vault.VaultCryptoStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -32,7 +33,7 @@ import java.util.Locale
 /**
  * 本地视频库与片单核心仓库。
  * 统一封装 MediaStore 扫描、可选隐藏目录/.nomedia 文件系统补充扫描、
- * 黑名单过滤、8 维排序、搜索、平铺/树状目录构造、最近播放、片单管理及文件重命名/删除/分享/属性提取。
+ * 黑名单过滤、8 维排序、搜索、平铺文件夹聚合、最近播放、片单管理及文件重命名/删除/分享/属性提取。
  */
 class VideoLibraryRepository(
     context: Context,
@@ -42,6 +43,7 @@ class VideoLibraryRepository(
     private val mediaDao = database.mediaDao()
     private val playHistoryDao = database.playHistoryDao()
     private val playlistDao = database.playlistDao()
+    private val coversDir = File(appContext.filesDir, COVERS_DIR_NAME)
 
     /**
      * 刷新本地视频库并同步至 Room 缓存（AllMedias）。
@@ -91,7 +93,9 @@ class VideoLibraryRepository(
             }
         }
 
-        val finalList = scannedItems.values.toList()
+        val finalList = scannedItems.values.map { item ->
+            enrichMissingMetadataIfNeeded(item, existingByKey[item.mediaKey])
+        }
         mediaDao.syncScannedMedias(finalList, scanTimestampMs)
         finalList.size
     }
@@ -289,6 +293,19 @@ class VideoLibraryRepository(
         playlistDao.removeItem(playlistId, mediaKey)
     }
 
+    /**
+     * 从指定片单中批量移出多个视频（按 500 条分批执行，避免超出 SQLite 绑定参数上限）。
+     */
+    suspend fun removeVideosFromPlaylist(
+        playlistId: Long,
+        mediaKeys: List<String>
+    ) = withContext(Dispatchers.IO) {
+        if (mediaKeys.isEmpty()) return@withContext
+        mediaKeys.chunked(SQL_BATCH_SIZE).forEach { chunk ->
+            playlistDao.removeItems(playlistId, chunk)
+        }
+    }
+
     // endregion
 
     // region 文件重命名、删除、分享与技术属性解析
@@ -344,7 +361,9 @@ class VideoLibraryRepository(
                     filePath = targetFile.absolutePath,
                     displayName = finalDisplayName,
                     title = finalTitle,
-                    dateModifiedSec = targetFile.lastModified() / 1000L
+                    dateModifiedSec = targetFile.lastModified() / 1000L,
+                    customCoverPath = oldEntity.customCoverPath,
+                    customCoverUpdatedAtMs = oldEntity.customCoverUpdatedAtMs
                 )
             )
         }
@@ -500,21 +519,195 @@ class VideoLibraryRepository(
     }
 
     /**
-     * 当 Activity 收到系统删除确认窗返回 RESULT_OK 后调用，立刻同步清理 Room 中所有关联记录。
+     * 当 Activity 收到系统删除确认窗返回 RESULT_OK 后调用，立刻同步清理 Room 中所有关联记录与孤立自定义封面。
      */
     suspend fun purgeDeletedMediaCache(mediaKeys: List<String>) = withContext(Dispatchers.IO) {
         if (mediaKeys.isEmpty()) return@withContext
-        mediaDao.deleteByKeys(mediaKeys)
-        playHistoryDao.deleteByKeys(mediaKeys)
-        playlistDao.removeMediaFromAllPlaylists(mediaKeys)
+        mediaKeys.chunked(SQL_BATCH_SIZE).forEach { chunk ->
+            val oldEntities = mediaDao.getByKeys(chunk)
+            for (entity in oldEntities) {
+                deleteCustomCoverFileQuietly(entity.customCoverPath)
+            }
+            mediaDao.deleteByKeys(chunk)
+            playHistoryDao.deleteByKeys(chunk)
+            playlistDao.removeMediaFromAllPlaylists(chunk)
+        }
+    }
+
+    /**
+     * 抽取普通视频指定时间点的预览帧（`positionMs < 0` 时自动选取智能代表帧）。
+     */
+    suspend fun previewCoverFrame(
+        video: VideoItem,
+        positionMs: Long,
+        maxDimensionPx: Int = COVER_PREVIEW_MAX_PX,
+    ): ExtractedPreviewFrame = withContext(Dispatchers.IO) {
+        val frame = VideoMediaInspector.extractFrameAtPosition(
+            context = appContext,
+            uri = Uri.parse(video.contentUri),
+            positionMs = positionMs,
+            filePath = video.filePath,
+            maxDimensionPx = maxDimensionPx,
+            knownDurationMs = video.durationMs,
+            preferClosest = false,
+        )
+        // 若此前缺少时长或分辨率，顺手回填进缓存便于下次直接拖动时间轴
+        if ((video.durationMs <= 0L && frame.durationMs > 0L) ||
+            (video.width <= 0 && frame.width > 0) ||
+            (video.height <= 0 && frame.height > 0)
+        ) {
+            mediaDao.fillMissingMediaBounds(
+                mediaKey = video.mediaKey,
+                durationMs = frame.durationMs,
+                width = frame.width,
+                height = frame.height,
+            )
+        }
+        frame
+    }
+
+    /**
+     * 将普通视频指定时间点的画面保存为自定义封面（写入 `filesDir/covers/` 私有目录并更新数据库）。
+     */
+    suspend fun saveCustomCover(
+        video: VideoItem,
+        positionMs: Long,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val extracted = VideoMediaInspector.extractFrameAtPosition(
+                context = appContext,
+                uri = Uri.parse(video.contentUri),
+                positionMs = positionMs,
+                filePath = video.filePath,
+                maxDimensionPx = COVER_SAVE_MAX_PX,
+                knownDurationMs = video.durationMs,
+                preferClosest = true,
+            )
+            val bitmap = extracted.bitmap ?: throw IllegalStateException("无法解码该时间点的视频画面")
+            try {
+                if (!coversDir.exists()) {
+                    coversDir.mkdirs()
+                }
+                val fileName = VideoMediaInspector.buildCustomCoverFileName(video.mediaKey)
+                val targetFile = File(coversDir, fileName)
+                val saved = VideoMediaInspector.saveBitmapAsJpegAtomically(
+                    bitmap = bitmap,
+                    targetFile = targetFile,
+                    quality = COVER_JPEG_QUALITY,
+                )
+                if (!saved) {
+                    throw IllegalStateException("保存封面文件失败")
+                }
+                if (video.customCoverPath.isNotBlank() && video.customCoverPath != targetFile.absolutePath) {
+                    deleteCustomCoverFileQuietly(video.customCoverPath)
+                }
+                val nowMs = System.currentTimeMillis()
+                mediaDao.updateCustomCover(
+                    mediaKey = video.mediaKey,
+                    customCoverPath = targetFile.absolutePath,
+                    customCoverUpdatedAtMs = nowMs,
+                )
+                if ((video.durationMs <= 0L && extracted.durationMs > 0L) ||
+                    (video.width <= 0 && extracted.width > 0) ||
+                    (video.height <= 0 && extracted.height > 0)
+                ) {
+                    mediaDao.fillMissingMediaBounds(
+                        mediaKey = video.mediaKey,
+                        durationMs = extracted.durationMs,
+                        width = extracted.width,
+                        height = extracted.height,
+                    )
+                }
+                targetFile.absolutePath
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    /**
+     * 清除普通视频的自定义封面并恢复默认自动抽帧。
+     */
+    suspend fun resetCustomCover(video: VideoItem) = withContext(Dispatchers.IO) {
+        deleteCustomCoverFileQuietly(video.customCoverPath)
+        val fallbackFile = File(coversDir, VideoMediaInspector.buildCustomCoverFileName(video.mediaKey))
+        if (fallbackFile.exists()) {
+            fallbackFile.delete()
+        }
+        mediaDao.updateCustomCover(
+            mediaKey = video.mediaKey,
+            customCoverPath = "",
+            customCoverUpdatedAtMs = 0L,
+        )
+    }
+
+    private fun deleteCustomCoverFileQuietly(rawPath: String) {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty()) return
+        val coversCanonical = runCatching { coversDir.canonicalPath }.getOrNull() ?: return
+        val targetCanonical = runCatching { File(trimmed).canonicalPath }.getOrNull() ?: return
+        // 仅允许清理本应用 covers 私有目录下的文件，防止任何误删风险
+        if (!targetCanonical.startsWith(coversCanonical + File.separator)) return
+        runCatching { File(targetCanonical).delete() }
     }
 
     /**
      * 构建系统分享视频的 Chooser Intent（自动兼容 MediaStore content:// 与 FileProvider）。
      */
     fun createShareIntent(video: VideoItem, chooserTitle: String): Intent {
+        val shareUri = resolveShareableUri(video)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = video.mimeType.ifBlank { "video/*" }
+            putExtra(Intent.EXTRA_STREAM, shareUri)
+            putExtra(Intent.EXTRA_TITLE, video.displayName)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(sendIntent, chooserTitle)
+    }
+
+    /**
+     * 构建单个或多个视频的系统分享 Chooser Intent；多选时附加 ClipData 以确保每个 URI 都获得临时读取授权。
+     */
+    fun createShareVideosIntent(videos: List<VideoItem>, chooserTitle: String): Intent {
+        require(videos.isNotEmpty()) { "至少需要选择一个视频才能分享" }
+        if (videos.size == 1) {
+            return createShareIntent(videos.first(), chooserTitle)
+        }
+
+        val shareUris = ArrayList<Uri>(videos.size)
+        var commonMime: String? = null
+        var mimeMismatch = false
+
+        for (video in videos) {
+            shareUris.add(resolveShareableUri(video))
+            val mime = video.mimeType.trim()
+            if (mime.isEmpty()) {
+                mimeMismatch = true
+            } else if (commonMime == null) {
+                commonMime = mime
+            } else if (!commonMime.equals(mime, ignoreCase = true)) {
+                mimeMismatch = true
+            }
+        }
+
+        val resolvedMime = if (!mimeMismatch && !commonMime.isNullOrBlank()) commonMime else "video/*"
+        val clipData = android.content.ClipData.newUri(appContext.contentResolver, chooserTitle, shareUris.first()).apply {
+            for (index in 1 until shareUris.size) {
+                addItem(android.content.ClipData.Item(shareUris[index]))
+            }
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = resolvedMime
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, shareUris)
+            this.clipData = clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(sendIntent, chooserTitle)
+    }
+
+    private fun resolveShareableUri(video: VideoItem): Uri {
         val rawUri = Uri.parse(video.contentUri)
-        val shareUri = if (rawUri.scheme == "content") {
+        return if (rawUri.scheme == "content") {
             rawUri
         } else {
             val file = File(video.filePath.ifEmpty { rawUri.path.orEmpty() })
@@ -524,14 +717,6 @@ class VideoLibraryRepository(
                 file
             )
         }
-
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = video.mimeType.ifBlank { "video/*" }
-            putExtra(Intent.EXTRA_STREAM, shareUri)
-            putExtra(Intent.EXTRA_TITLE, video.displayName)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        return Intent.createChooser(sendIntent, chooserTitle)
     }
 
     /**
@@ -618,9 +803,36 @@ class VideoLibraryRepository(
                     ?.toLongOrNull() ?: bitrateBps
             }
         } catch (_: Exception) {
-            // 忽略不支持格式的元信息读取异常，保留基础文件属性
+            // 忽略不支持格式的元信息读取异常，继续尝试 FFmpeg 兜底
         } finally {
             runCatching { retriever.release() }
+        }
+
+        // 若原生解析器仍有缺失字段（常见于 .avi / .rmvb / .flv / .wmv），回退使用 FFmpeg（nextlib-mediainfo）补全
+        val needsFfmpegFallback = width <= 0 || height <= 0 || durationMs <= 0L ||
+            videoCodec.isEmpty() || audioCodec.isEmpty() || bitrateBps <= 0L ||
+            frameRate <= 0f || audioSampleRateHz <= 0 || audioChannelCount <= 0
+        if (needsFfmpegFallback) {
+            val ffmpegMeta = VideoMediaInspector.readFfmpegMetadata(
+                context = appContext,
+                uri = uri,
+                filePath = video.filePath,
+            )
+            if (ffmpegMeta != null) {
+                if (width <= 0 && ffmpegMeta.width > 0) width = ffmpegMeta.width
+                if (height <= 0 && ffmpegMeta.height > 0) height = ffmpegMeta.height
+                if (durationMs <= 0L && ffmpegMeta.durationMs > 0L) durationMs = ffmpegMeta.durationMs
+                if (bitrateBps <= 0L && ffmpegMeta.bitrateBps > 0L) bitrateBps = ffmpegMeta.bitrateBps
+                if (videoCodec.isEmpty() && ffmpegMeta.videoCodec.isNotEmpty()) videoCodec = ffmpegMeta.videoCodec
+                if (audioCodec.isEmpty() && ffmpegMeta.audioCodec.isNotEmpty()) audioCodec = ffmpegMeta.audioCodec
+                if (frameRate <= 0f && ffmpegMeta.frameRate > 0f) frameRate = ffmpegMeta.frameRate
+                if (audioSampleRateHz <= 0 && ffmpegMeta.audioSampleRateHz > 0) {
+                    audioSampleRateHz = ffmpegMeta.audioSampleRateHz
+                }
+                if (audioChannelCount <= 0 && ffmpegMeta.audioChannelCount > 0) {
+                    audioChannelCount = ffmpegMeta.audioChannelCount
+                }
+            }
         }
 
         // 若系统未能算出码率但已知体积与时长，则给出平均估算码率
@@ -746,6 +958,14 @@ class VideoLibraryRepository(
                 }
 
                 val previous = existingByKey[contentUri]
+                val mediaStoreDuration = if (durationIdx >= 0) c.getLong(durationIdx).coerceAtLeast(0L) else 0L
+                val mediaStoreWidth = if (widthIdx >= 0) c.getInt(widthIdx).coerceAtLeast(0) else 0
+                val mediaStoreHeight = if (heightIdx >= 0) c.getInt(heightIdx).coerceAtLeast(0) else 0
+                val dateModifiedSec = if (modifiedIdx >= 0) c.getLong(modifiedIdx).coerceAtLeast(0L) else 0L
+                val canReusePrevMeta = previous != null &&
+                    previous.sizeBytes == sizeBytes &&
+                    previous.dateModifiedSec == dateModifiedSec
+
                 result.add(
                     MediaEntity(
                         mediaKey = contentUri,
@@ -759,17 +979,22 @@ class VideoLibraryRepository(
                         title = title,
                         mimeType = (if (mimeIdx >= 0) c.getString(mimeIdx) else null)
                             ?.takeIf { it.isNotBlank() } ?: "video/*",
-                        durationMs = if (durationIdx >= 0) c.getLong(durationIdx).coerceAtLeast(0L) else 0L,
+                        durationMs = if (mediaStoreDuration > 0L) mediaStoreDuration
+                        else if (canReusePrevMeta) previous!!.durationMs else 0L,
                         sizeBytes = sizeBytes,
-                        width = if (widthIdx >= 0) c.getInt(widthIdx).coerceAtLeast(0) else 0,
-                        height = if (heightIdx >= 0) c.getInt(heightIdx).coerceAtLeast(0) else 0,
+                        width = if (mediaStoreWidth > 0) mediaStoreWidth
+                        else if (canReusePrevMeta) previous!!.width else 0,
+                        height = if (mediaStoreHeight > 0) mediaStoreHeight
+                        else if (canReusePrevMeta) previous!!.height else 0,
                         dateAddedSec = if (addedIdx >= 0) c.getLong(addedIdx).coerceAtLeast(0L) else 0L,
-                        dateModifiedSec = if (modifiedIdx >= 0) c.getLong(modifiedIdx).coerceAtLeast(0L) else 0L,
-                        videoCodec = previous?.videoCodec.orEmpty(),
-                        audioCodec = previous?.audioCodec.orEmpty(),
-                        bitrateBps = previous?.bitrateBps ?: 0L,
+                        dateModifiedSec = dateModifiedSec,
+                        videoCodec = if (canReusePrevMeta) previous!!.videoCodec else "",
+                        audioCodec = if (canReusePrevMeta) previous!!.audioCodec else "",
+                        bitrateBps = if (canReusePrevMeta) previous!!.bitrateBps else 0L,
                         isHiddenSource = false,
-                        lastScannedAtMs = scanTimestampMs
+                        lastScannedAtMs = scanTimestampMs,
+                        customCoverPath = previous?.customCoverPath.orEmpty(),
+                        customCoverUpdatedAtMs = previous?.customCoverUpdatedAtMs ?: 0L
                     )
                 )
             }
@@ -801,8 +1026,10 @@ class VideoLibraryRepository(
         while (stack.isNotEmpty()) {
             val (dir, inheritedDotHidden, inheritedNoMedia) = stack.removeLast()
             val dirName = dir.name
-            // 跳过系统受保护目录与 Android 沙盒数据目录，防止遍历缓慢或权限拒访
-            if (dir != rootDir && (dirName == "Android" && dir.parentFile == rootDir)) {
+            // 跳过系统受保护目录、Android 沙盒数据目录与本应用私密隐藏目录，防止遍历缓慢或误收录私密视频
+            if (dir != rootDir &&
+                ((dirName == "Android" && dir.parentFile == rootDir) || isAppPrivateFolderDir(dir))
+            ) {
                 continue
             }
 
@@ -865,7 +1092,9 @@ class VideoLibraryRepository(
                         audioCodec = previous?.audioCodec.orEmpty(),
                         bitrateBps = previous?.bitrateBps ?: 0L,
                         isHiddenSource = true,
-                        lastScannedAtMs = scanTimestampMs
+                        lastScannedAtMs = scanTimestampMs,
+                        customCoverPath = previous?.customCoverPath.orEmpty(),
+                        customCoverUpdatedAtMs = previous?.customCoverUpdatedAtMs ?: 0L
                     )
                 )
             }
@@ -873,9 +1102,61 @@ class VideoLibraryRepository(
         return collected
     }
 
+    /**
+     * 针对系统 MediaStore 或隐藏目录扫描未能获取时长/分辨率的视频（如 `.avi`、`.rmvb`、`.flv`），
+     * 使用 FFmpeg（`nextlib-mediainfo`）补充解析并写入 Room 缓存；文件未变化且已解析过的条目跳过以保持刷新极速。
+     */
+    private fun enrichMissingMetadataIfNeeded(
+        item: MediaEntity,
+        previous: MediaEntity?,
+    ): MediaEntity {
+        val missingCoreMeta = item.durationMs <= 0L || item.width <= 0 || item.height <= 0
+        if (!missingCoreMeta) {
+            return item
+        }
+        val unchangedSinceLastScan = previous != null &&
+            previous.sizeBytes == item.sizeBytes &&
+            previous.dateModifiedSec == item.dateModifiedSec
+        if (unchangedSinceLastScan && previous!!.videoCodec.isNotEmpty()) {
+            return item
+        }
+
+        val ffmpegMeta = VideoMediaInspector.readFfmpegMetadata(
+            context = appContext,
+            uri = Uri.parse(item.contentUri),
+            filePath = item.filePath,
+        ) ?: return item
+
+        val resolvedDuration = if (item.durationMs > 0L) item.durationMs else ffmpegMeta.durationMs
+        val resolvedWidth = if (item.width > 0) item.width else ffmpegMeta.width
+        val resolvedHeight = if (item.height > 0) item.height else ffmpegMeta.height
+        val resolvedBitrate = when {
+            item.bitrateBps > 0L -> item.bitrateBps
+            ffmpegMeta.bitrateBps > 0L -> ffmpegMeta.bitrateBps
+            item.sizeBytes > 0L && resolvedDuration > 0L -> (item.sizeBytes * 8_000L) / resolvedDuration
+            else -> 0L
+        }
+
+        return item.copy(
+            durationMs = resolvedDuration,
+            width = resolvedWidth,
+            height = resolvedHeight,
+            videoCodec = item.videoCodec.ifEmpty { ffmpegMeta.videoCodec },
+            audioCodec = item.audioCodec.ifEmpty { ffmpegMeta.audioCodec },
+            bitrateBps = resolvedBitrate,
+        )
+    }
+
     // endregion
 
     companion object {
+        // 控制 Room IN (...) 单次查询参数数量，规避旧版 SQLite 999 参数上限
+        private const val SQL_BATCH_SIZE = 500
+        private const val COVERS_DIR_NAME = "covers"
+        private const val COVER_PREVIEW_MAX_PX = 540
+        private const val COVER_SAVE_MAX_PX = 720
+        private const val COVER_JPEG_QUALITY = 85
+
         val SUPPORTED_VIDEO_EXTENSIONS: Set<String> = setOf(
             "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v",
             "3gp", "3gpp", "ts", "m2ts", "mts", "vob", "rm", "rmvb",
@@ -887,6 +1168,14 @@ class VideoLibraryRepository(
          */
         fun normalizeFolderPath(path: String): String {
             return path.trim().replace('\\', '/').trimEnd('/')
+        }
+
+        /**
+         * 判断是否为本应用私密视频目录（`.LiquidPlayer/.privateFolder`），扫描隐藏目录时必须跳过。
+         */
+        fun isAppPrivateFolderDir(dir: File): Boolean {
+            return dir.name.equals(VaultCryptoStorage.PRIVATE_FOLDER_NAME, ignoreCase = true) &&
+                dir.parentFile?.name?.equals(VaultCryptoStorage.HIDDEN_ROOT_DIR_NAME, ignoreCase = true) == true
         }
 
         /**
@@ -937,7 +1226,7 @@ class VideoLibraryRepository(
         }
 
         /**
-         * 将视频列表聚合为“平铺文件夹视图”摘要列表。
+         * 将视频列表聚合为平铺文件夹摘要列表（直接列出每个含视频的目录，并附带相对路径）。
          */
         fun buildFlatFolders(videos: List<VideoItem>): List<FolderSummary> {
             if (videos.isEmpty()) return emptyList()
@@ -945,97 +1234,23 @@ class VideoLibraryRepository(
                 .groupBy { normalizeFolderPath(it.folderPath) }
                 .map { (folderPath, group) ->
                     val latest = group.maxByOrNull { it.dateModifiedSec }
-                    val displayName = group.first().folderName.ifBlank {
+                    val first = group.first()
+                    val relPath = normalizeRelativeTreePath(first.relativePath, folderPath)
+                    val displayName = first.folderName.ifBlank {
                         folderPath.substringAfterLast('/').ifBlank { "Internal Storage" }
                     }
                     FolderSummary(
                         folderPath = folderPath,
                         folderName = displayName,
+                        relativePath = relPath,
                         videoCount = group.size,
                         totalDurationMs = group.sumOf { it.durationMs },
                         totalSizeBytes = group.sumOf { it.sizeBytes },
                         latestModifiedSec = latest?.dateModifiedSec ?: 0L,
-                        coverUri = latest?.contentUri
+                        coverUri = latest?.effectiveThumbnailUri
                     )
                 }
                 .sortedBy { it.folderName.lowercase(Locale.ROOT) }
-        }
-
-        /**
-         * 将视频列表构造为“树状目录视图”的指定层级（包含面包屑、直属子目录与当前层直属视频）。
-         * @param currentTreePath 相对路径，例如 ""（存储根目录）、"Movies"、"Movies/Anime"。
-         */
-        fun buildDirectoryTree(
-            videos: List<VideoItem>,
-            currentTreePath: String
-        ): FolderTreeLevel {
-            val normalizedCurrent = normalizeFolderPath(currentTreePath).trimStart('/')
-            val breadcrumbs = buildBreadcrumbs(normalizedCurrent)
-            val parentPath = when {
-                normalizedCurrent.isEmpty() -> null
-                !normalizedCurrent.contains('/') -> ""
-                else -> normalizedCurrent.substringBeforeLast('/')
-            }
-
-            val directVideos = ArrayList<VideoItem>()
-            val childBuckets = LinkedHashMap<String, MutableList<VideoItem>>()
-
-            for (video in videos) {
-                val videoTreePath = normalizeRelativeTreePath(video.relativePath, video.folderPath)
-                if (normalizedCurrent.isEmpty()) {
-                    if (videoTreePath.isEmpty()) {
-                        directVideos.add(video)
-                    } else {
-                        val firstSegment = videoTreePath.substringBefore('/')
-                        childBuckets.getOrPut(firstSegment) { ArrayList() }.add(video)
-                    }
-                } else {
-                    if (videoTreePath.equals(normalizedCurrent, ignoreCase = true)) {
-                        directVideos.add(video)
-                    } else if (videoTreePath.startsWith("$normalizedCurrent/", ignoreCase = true)) {
-                        val remainder = videoTreePath.substring(normalizedCurrent.length + 1)
-                        val nextSegment = remainder.substringBefore('/')
-                        val childPath = "$normalizedCurrent/$nextSegment"
-                        childBuckets.getOrPut(childPath) { ArrayList() }.add(video)
-                    }
-                }
-            }
-
-            val childFolders = childBuckets.map { (childTreePath, group) ->
-                val latest = group.maxByOrNull { it.dateModifiedSec }
-                FolderSummary(
-                    folderPath = childTreePath,
-                    folderName = childTreePath.substringAfterLast('/'),
-                    videoCount = group.size,
-                    totalDurationMs = group.sumOf { it.durationMs },
-                    totalSizeBytes = group.sumOf { it.sizeBytes },
-                    latestModifiedSec = latest?.dateModifiedSec ?: 0L,
-                    coverUri = latest?.contentUri
-                )
-            }.sortedBy { it.folderName.lowercase(Locale.ROOT) }
-
-            return FolderTreeLevel(
-                currentTreePath = normalizedCurrent,
-                parentTreePath = parentPath,
-                breadcrumbs = breadcrumbs,
-                childFolders = childFolders,
-                directVideos = directVideos
-            )
-        }
-
-        private fun buildBreadcrumbs(normalizedTreePath: String): List<FolderBreadcrumb> {
-            val result = ArrayList<FolderBreadcrumb>()
-            result.add(FolderBreadcrumb(treePath = "", label = "Root"))
-            if (normalizedTreePath.isEmpty()) {
-                return result
-            }
-            var accumulated = ""
-            for (segment in normalizedTreePath.split('/')) {
-                if (segment.isBlank()) continue
-                accumulated = if (accumulated.isEmpty()) segment else "$accumulated/$segment"
-                result.add(FolderBreadcrumb(treePath = accumulated, label = segment))
-            }
-            return result
         }
 
         private fun resolveFolderPath(filePath: String, relativePath: String): String {

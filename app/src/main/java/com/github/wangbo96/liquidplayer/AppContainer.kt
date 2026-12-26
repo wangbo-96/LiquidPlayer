@@ -49,6 +49,19 @@ class AppContainer(context: Context) {
     val playerSessionStore: LiquidPlayerSessionStore = LiquidPlayerSessionStore
 
     /**
+     * 进程级私密保险箱已解锁会话标记（仅驻留内存、不落盘）：
+     * - 用于区分“同进程 Activity 重建”（如“不保留活动”、内存回收、配置变更）与“整进程被杀冷启恢复”；
+     * - 仅在当前进程处于保险箱已解锁会话期间为 true，退出保险箱或清除 PIN 时立即复位。
+     */
+    @Volatile
+    var isVaultSessionUnlocked: Boolean = false
+        private set
+
+    fun setVaultSessionUnlocked(unlocked: Boolean) {
+        isVaultSessionUnlocked = unlocked
+    }
+
+    /**
      * 统一同步保险箱生物识别开关至 DataStore 与 VaultAuthManager，
      * 避免双份持久化偏好失步（对应质量核验备忘 #17）。
      */

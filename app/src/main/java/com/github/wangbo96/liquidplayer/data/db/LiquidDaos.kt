@@ -21,6 +21,9 @@ interface MediaDao {
     @Query("SELECT * FROM AllMedias WHERE mediaKey = :mediaKey LIMIT 1")
     suspend fun getByKey(mediaKey: String): MediaEntity?
 
+    @Query("SELECT * FROM AllMedias WHERE mediaKey IN (:mediaKeys)")
+    suspend fun getByKeys(mediaKeys: List<String>): List<MediaEntity>
+
     @Query("SELECT * FROM AllMedias WHERE folderPath = :folderPath ORDER BY displayName ASC")
     fun observeByFolder(folderPath: String): Flow<List<MediaEntity>>
 
@@ -59,6 +62,36 @@ interface MediaDao {
         width: Int,
         height: Int,
         durationMs: Long
+    )
+
+    @Query(
+        """
+        UPDATE AllMedias
+        SET customCoverPath = :customCoverPath,
+            customCoverUpdatedAtMs = :customCoverUpdatedAtMs
+        WHERE mediaKey = :mediaKey
+        """
+    )
+    suspend fun updateCustomCover(
+        mediaKey: String,
+        customCoverPath: String,
+        customCoverUpdatedAtMs: Long
+    )
+
+    @Query(
+        """
+        UPDATE AllMedias
+        SET durationMs = CASE WHEN durationMs <= 0 AND :durationMs > 0 THEN :durationMs ELSE durationMs END,
+            width = CASE WHEN width <= 0 AND :width > 0 THEN :width ELSE width END,
+            height = CASE WHEN height <= 0 AND :height > 0 THEN :height ELSE height END
+        WHERE mediaKey = :mediaKey
+        """
+    )
+    suspend fun fillMissingMediaBounds(
+        mediaKey: String,
+        durationMs: Long,
+        width: Int,
+        height: Int
     )
 
     /**
@@ -171,6 +204,9 @@ interface PlaylistDao {
     @Query("DELETE FROM PlayListItem WHERE playlistId = :playlistId AND mediaKey = :mediaKey")
     suspend fun removeItem(playlistId: Long, mediaKey: String)
 
+    @Query("DELETE FROM PlayListItem WHERE playlistId = :playlistId AND mediaKey IN (:mediaKeys)")
+    suspend fun removeItems(playlistId: Long, mediaKeys: List<String>)
+
     @Query("DELETE FROM PlayListItem WHERE mediaKey IN (:mediaKeys)")
     suspend fun removeMediaFromAllPlaylists(mediaKeys: List<String>)
 
@@ -219,6 +255,10 @@ interface VaultVideoDao {
     @Query("SELECT * FROM VaultVideo WHERE vaultId = :vaultId LIMIT 1")
     suspend fun getById(vaultId: String): VaultVideoEntity?
 
+    /** 供 ExoPlayer 工作线程上的 `VaultCipherDataSource.open` 同步解析实际物理文件路径。 */
+    @Query("SELECT * FROM VaultVideo WHERE vaultId = :vaultId LIMIT 1")
+    fun getByIdSync(vaultId: String): VaultVideoEntity?
+
     @Query("SELECT * FROM VaultVideo WHERE vaultId IN (:vaultIds)")
     suspend fun getByIds(vaultIds: List<String>): List<VaultVideoEntity>
 
@@ -248,6 +288,24 @@ interface VaultVideoDao {
         """
     )
     suspend fun updatePlaybackProgress(vaultId: String, positionMs: Long, playedAtMs: Long)
+
+    @Query(
+        """
+        UPDATE VaultVideo
+        SET thumbnailFileName = :thumbnailFileName,
+            durationMs = CASE WHEN durationMs <= 0 AND :durationMs > 0 THEN :durationMs ELSE durationMs END,
+            width = CASE WHEN width <= 0 AND :width > 0 THEN :width ELSE width END,
+            height = CASE WHEN height <= 0 AND :height > 0 THEN :height ELSE height END
+        WHERE vaultId = :vaultId
+        """
+    )
+    suspend fun updateThumbnailAndBounds(
+        vaultId: String,
+        thumbnailFileName: String?,
+        durationMs: Long,
+        width: Int,
+        height: Int
+    )
 
     @Query("DELETE FROM VaultVideo WHERE vaultId = :vaultId")
     suspend fun deleteById(vaultId: String)

@@ -24,20 +24,11 @@ enum class VideoSectionTab {
 }
 
 /**
- * 视频列表展示视图模式：常规列表 / 完整文件名列表 / 网格视图。
+ * 媒体库展示视图模式：列表视图 / 双列网格（统一作用于全部视频、文件夹与片单）。
  */
 enum class VideoViewMode {
     List,
-    ListFullName,
     Grid,
-}
-
-/**
- * 文件夹展示模式：平铺目录列表 / 树状分层目录。
- */
-enum class FolderViewMode {
-    Flat,
-    Tree,
 }
 
 /**
@@ -101,22 +92,6 @@ enum class OrientationLockMode {
 }
 
 /**
- * 视频截图命名规则：按系统时间 / 按视频名称与播放时间。
- */
-enum class ScreenshotNamingMode {
-    SystemTime,
-    VideoNameAndTime,
-}
-
-/**
- * 视频截图保存图片格式。
- */
-enum class ScreenshotFormat {
-    Png,
-    Jpeg,
-}
-
-/**
  * 字幕水平对齐方式。
  */
 enum class SubtitleAlignment {
@@ -132,6 +107,15 @@ enum class SleepTimerMode {
     Off,
     Minutes,
     EndOfCurrentVideo,
+}
+
+/**
+ * 播放页左右两侧上下滑动手势功能。
+ */
+enum class VerticalSwipeGestureAction {
+    Brightness,
+    Volume,
+    None,
 }
 
 /**
@@ -162,6 +146,7 @@ data class VideoItemUi(
     val dateAddedSec: Long = 0L,
     val isNew: Boolean = false,
     val thumbnailUri: String? = null,
+    val hasCustomCover: Boolean = false,
 ) {
     /**
      * 归一化播放进度（0f-1f），用于在缩略图底部绘制细进度条。
@@ -193,19 +178,20 @@ data class VideoItemUi(
 }
 
 /**
- * 单个视频文件夹条目的不可变 UI 模型（支持平铺和树状目录）。
+ * 单个视频文件夹条目的不可变 UI 模型（平铺展示全部含视频目录）。
  */
 @Immutable
 data class FolderItemUi(
     val path: String,
     val name: String,
     val parentPath: String = "",
+    /** 相对存储根目录的完整路径（例如 "DCIM/Camera"，根目录为空串） */
+    val relativePath: String = "",
     val videoCount: Int,
     val totalSizeBytes: Long = 0L,
     val totalDurationMs: Long = 0L,
     val coverVideoUri: String? = null,
     val latestModifiedSec: Long = 0L,
-    val subFolderCount: Int = 0,
     val isHiddenOrNoMedia: Boolean = false,
 )
 
@@ -296,7 +282,17 @@ sealed interface PlayerGestureHintUi {
     ) : PlayerGestureHintUi
 
     @Immutable
-    data class Speed2x(val speed: Float = 2.0f) : PlayerGestureHintUi
+    data class Speed2x(
+        val speed: Float = 2.0f,
+        val isLockReady: Boolean = false,
+        val dragProgress: Float = 0f,
+    ) : PlayerGestureHintUi
+
+    @Immutable
+    data class SpeedLocked(val speed: Float = 2.0f) : PlayerGestureHintUi
+
+    @Immutable
+    data class SpeedUnlocked(val restoredSpeed: Float = 1.0f) : PlayerGestureHintUi
 
     @Immutable
     data class AbPoint(val label: String) : PlayerGestureHintUi
@@ -366,6 +362,8 @@ data class PlayerHudUiState(
     val decoderMode: DecoderMode = DecoderMode.Hardware,
     val playbackSpeed: Float = 1.0f,
     val isLongPressSpeedActive: Boolean = false,
+    val isSpeedLocked: Boolean = false,
+    val lockedSpeedRestoreTarget: Float? = null,
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.Fit,
     val isMirrored: Boolean = false,
     val zoomScale: Float = 1.0f,
@@ -412,6 +410,7 @@ data class VaultVideoUi(
     val height: Int = 0,
     val addedAtMs: Long = 0L,
     val thumbnailPath: String? = null,
+    val thumbnailUri: String? = thumbnailPath,
     val folderId: String? = null,
 )
 
@@ -470,7 +469,6 @@ data class AppSettingsUi(
     val darkMode: DarkMode = DarkMode.Auto,
     val glassRenderTier: GlassRenderTier = GlassRenderTier.Auto,
     val autoEffectiveTier: GlassRenderTier? = null,
-    val customWallpaperPath: String? = null,
     val useTextureViewForGlassHud: Boolean = true,
 
     // 播放偏好
@@ -485,12 +483,10 @@ data class AppSettingsUi(
     val showTopBarClock: Boolean = true,
     val showTopBarBattery: Boolean = true,
     val showRemainingTime: Boolean = false,
-    val screenshotNamingMode: ScreenshotNamingMode = ScreenshotNamingMode.VideoNameAndTime,
-    val screenshotFormat: ScreenshotFormat = ScreenshotFormat.Png,
 
     // 手势分项开关与步长
-    val gestureBrightnessEnabled: Boolean = true,
-    val gestureVolumeEnabled: Boolean = true,
+    val leftVerticalSwipeAction: VerticalSwipeGestureAction = VerticalSwipeGestureAction.Brightness,
+    val rightVerticalSwipeAction: VerticalSwipeGestureAction = VerticalSwipeGestureAction.Volume,
     val gestureSeekEnabled: Boolean = true,
     val gestureDoubleTapEnabled: Boolean = true,
     val doubleTapSideSeekEnabled: Boolean = true,
@@ -499,6 +495,7 @@ data class AppSettingsUi(
     val seekStepSeconds: Int = 10,
 
     // 媒体库扫描与隐私
+    val defaultVideoSection: VideoSectionTab = VideoSectionTab.AllVideos,
     val blacklistedFolders: List<String> = emptyList(),
     val scanHiddenFiles: Boolean = false,
     val scanNoMediaFolders: Boolean = false,
@@ -507,12 +504,11 @@ data class AppSettingsUi(
     val hasVaultPin: Boolean = false,
     val biometricVaultAvailable: Boolean = false,
     val biometricVaultEnabled: Boolean = true,
-    val hideVaultEntrance: Boolean = false,
 
     // 关于与更新信息
     val autoCheckUpdate: Boolean = true,
     val isCheckingUpdate: Boolean = false,
-    val appVersionName: String = "1.0.0",
+    val appVersionName: String = "1.1.0",
     val appVersionCode: Int = 1,
 )
 

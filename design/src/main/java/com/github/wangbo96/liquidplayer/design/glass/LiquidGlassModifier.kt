@@ -306,6 +306,7 @@ fun Modifier.liquidGlass(
                 onDrawSurface = {
                     surfaceCache.draw(
                         drawScope = this,
+                        shape = shape,
                         palette = resolvedPalette,
                         spec = spec,
                         isNight = isNight,
@@ -654,12 +655,16 @@ private fun DrawScope.drawCrystalEdge(data: CrystalEdgeDrawData) {
 }
 
 /**
- * 为 `drawBackdrop` 的 `onDrawSurface` 回调缓存表面渐变对象，仅在尺寸或材质参数变化时重建。
+ * 为 `drawBackdrop` 的 `onDrawSurface` 回调缓存表面渐变与裁剪路径，
+ * 仅在尺寸、形状或材质参数变化时重建，确保表面底衬严格裁剪在圆角/胶囊轮廓内。
  */
 private class CrystalSurfaceCache {
+    private val reusableClipPath = Path()
     private var cachedWidth = -1f
     private var cachedHeight = -1f
+    private var cachedLayoutDir: LayoutDirection? = null
     private var cachedDensity = -1f
+    private var cachedShape: Shape? = null
     private var cachedPalette: LiquidGlassPalette? = null
     private var cachedSpec: LiquidGlassSpec? = null
     private var cachedIsNight = false
@@ -670,6 +675,7 @@ private class CrystalSurfaceCache {
 
     fun draw(
         drawScope: DrawScope,
+        shape: Shape,
         palette: LiquidGlassPalette,
         spec: LiquidGlassSpec,
         isNight: Boolean,
@@ -681,12 +687,22 @@ private class CrystalSurfaceCache {
         val h = drawScope.size.height
         if (w <= 0f || h <= 0f) return
 
+        val layoutDir = drawScope.layoutDirection
         val density = drawScope.density
+        val geometryChanged = cachedWidth != w ||
+            cachedHeight != h ||
+            cachedLayoutDir != layoutDir ||
+            cachedDensity != density ||
+            cachedShape != shape
+
+        if (geometryChanged) {
+            val outline = shape.createOutline(drawScope.size, layoutDir, drawScope)
+            outline.toClipPath(reusableClipPath)
+        }
+
         val current = data
         if (current == null ||
-            cachedWidth != w ||
-            cachedHeight != h ||
-            cachedDensity != density ||
+            geometryChanged ||
             cachedPalette != palette ||
             cachedSpec != spec ||
             cachedIsNight != isNight ||
@@ -696,7 +712,9 @@ private class CrystalSurfaceCache {
         ) {
             cachedWidth = w
             cachedHeight = h
+            cachedLayoutDir = layoutDir
             cachedDensity = density
+            cachedShape = shape
             cachedPalette = palette
             cachedSpec = spec
             cachedIsNight = isNight
@@ -716,7 +734,11 @@ private class CrystalSurfaceCache {
             )
         }
 
-        data?.let { drawScope.drawCrystalSurface(it) }
+        data?.let { surfaceData ->
+            drawScope.clipPath(reusableClipPath) {
+                drawCrystalSurface(surfaceData)
+            }
+        }
     }
 }
 

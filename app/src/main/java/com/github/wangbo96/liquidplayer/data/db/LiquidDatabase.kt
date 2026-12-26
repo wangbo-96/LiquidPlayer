@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VaultVideoEntity::class,
         VaultFolderEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = true
 )
 abstract class LiquidDatabase : RoomDatabase() {
@@ -65,6 +65,28 @@ abstract class LiquidDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 版本 2 升级至版本 3 无损迁移：
+         * 为 `VaultVideo` 补充 `storagePath` 字段以记录 `.LiquidPlayer/.privateFolder/` 下的绝对路径，
+         * 既有记录默认为空字符串，运行时自动回退至旧版 `filesDir/vault/<encryptedFileName>`。
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `VaultVideo` ADD COLUMN `storagePath` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /**
+         * 版本 3 升级至版本 4 无损迁移：
+         * 为 `AllMedias` 补充 `customCoverPath` 与 `customCoverUpdatedAtMs`，记录用户手动选取的视频封面。
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `AllMedias` ADD COLUMN `customCoverPath` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `AllMedias` ADD COLUMN `customCoverUpdatedAtMs` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: LiquidDatabase? = null
 
@@ -86,7 +108,7 @@ abstract class LiquidDatabase : RoomDatabase() {
                         LiquidDatabase::class.java,
                         DATABASE_NAME
                     )
-                        .addMigrations(MIGRATION_1_2)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                         .fallbackToDestructiveMigration()
                         .build()
                         .also { instance = it }

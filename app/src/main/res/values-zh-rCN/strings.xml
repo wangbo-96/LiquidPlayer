@@ -41,11 +41,8 @@
     <string name="action_open_settings">前往系统设置</string>
 
     <!-- 视图模式 -->
-    <string name="view_mode_list">列表</string>
-    <string name="view_mode_list_full_name">完整文件名</string>
-    <string name="view_mode_grid">网格</string>
-    <string name="folder_mode_flat">平铺文件夹</string>
-    <string name="folder_mode_tree">树状目录</string>
+    <string name="view_mode_list">列表视图</string>
+    <string name="view_mode_grid">双列网格</string>
 
     <!-- 排序维度与方向 -->
     <string name="sort_by_name">名称</string>
@@ -113,8 +110,6 @@
     <string name="player_sleep_off">关闭</string>
     <string name="player_sleep_end_of_video">播完当前视频后停止</string>
     <string name="player_sleep_minutes_format">%1$d 分钟</string>
-    <string name="player_screenshot">截图</string>
-    <string name="player_screenshot_saved">截图已保存至 Pictures/LiquidPlayer</string>
     <string name="player_audio_tracks">音轨</string>
     <string name="player_subtitles">字幕</string>
     <string name="player_audio_fx">视频音效</string>
@@ -162,12 +157,11 @@
     <string name="vault_biometric_title">验证身份以打开保险箱</string>
     <string name="vault_biometric_subtitle">使用指纹或面容解锁私密视频</string>
     <string name="vault_biometric_fallback">改用 PIN 码</string>
-    <string name="vault_uninstall_warning">私密视频采用应用内部私有沙盒加密保存，卸载 Liquid Player 将导致系统一并清除沙盒数据。卸载前请务必一键解密导回相册。</string>
-    <string name="vault_export_to_gallery">解密导回相册</string>
+    <string name="vault_uninstall_warning">私密视频会移动至 .LiquidPlayer/.privateFolder/（无后缀时间戳命名，不加密；旧版密文仍兼容播放），卸载应用不会丢失。移出时将统一移至 Movies/LiquidPlayer/。</string>
+    <string name="vault_export_to_gallery">移出私密文件夹</string>
     <string name="vault_delete_permanently">彻底删除</string>
     <string name="vault_empty_title">保险箱为空</string>
-    <string name="vault_empty_subtitle">在视频库中可将私密视频加密移入此处隐藏保存。</string>
-    <string name="vault_hidden_entry_hint">首页入口已隐藏，长按“视频”页顶部标题即可唤醒保险箱。</string>
+    <string name="vault_empty_subtitle">在视频库中可将私密视频移入此处隐藏保存。</string>
 
     <!-- DLNA 局域网投屏 -->
     <string name="dlna_title">DLNA 无线投屏</string>
@@ -189,8 +183,6 @@
     <string name="settings_glass_full">全光学折射</string>
     <string name="settings_glass_lightweight">轻量纯绘制</string>
     <string name="settings_glass_off">关闭玻璃效果</string>
-    <string name="settings_custom_wallpaper">自定义背景壁纸</string>
-    <string name="settings_clear_wallpaper">恢复默认流光背景</string>
 
     <string name="settings_section_playback">播放偏好</string>
     <string name="settings_default_decoder">默认解码器</string>
@@ -207,14 +199,10 @@
     <string name="settings_topbar_clock">顶栏显示当前时间</string>
     <string name="settings_topbar_battery">顶栏显示剩余电量</string>
     <string name="settings_topbar_remaining">显示剩余播放时长</string>
-    <string name="settings_screenshot_naming">截图命名规则</string>
-    <string name="settings_screenshot_name_time">按系统时间命名</string>
-    <string name="settings_screenshot_name_video">视频名称 + 播放时间</string>
-    <string name="settings_screenshot_format">截图保存格式</string>
 
     <string name="settings_section_gestures">播放手势</string>
-    <string name="settings_gesture_brightness">左侧上下滑动调节亮度</string>
-    <string name="settings_gesture_volume">右侧上下滑动调节音量</string>
+    <string name="settings_gesture_left_vertical">左侧上下滑动</string>
+    <string name="settings_gesture_right_vertical">右侧上下滑动</string>
     <string name="settings_gesture_seek">横向滑动调节进度</string>
     <string name="settings_gesture_double_tap_play">双击屏幕暂停 / 继续</string>
     <string name="settings_gesture_double_tap_seek">双击左右两侧快进 / 快退</string>
@@ -227,8 +215,6 @@
     <string name="settings_show_hidden_files">扫描隐藏目录与 .nomedia 文件夹</string>
 
     <string name="settings_section_vault">私密保险箱</string>
-    <string name="settings_hide_vault_entry">隐藏首页小锁入口</string>
-    <string name="settings_hide_vault_entry_desc">开启后顶栏不显示小锁图标，长按“视频”标题即可唤醒。</string>
 
     <string name="settings_section_about">关于</string>
     <string name="settings_version">版本号</string>

@@ -54,24 +54,6 @@ enum class AspectRatioPreference {
 }
 
 /**
- * 视频截图命名规则。
- */
-enum class ScreenshotNamingMode {
-    /** 使用系统日期时间（如 Liquid_20261225_183000.png） */
-    SYSTEM_TIME,
-    /** 使用视频名称与当前播放时间点（如 Demo_00-12-34.png） */
-    VIDEO_NAME_AND_TIME
-}
-
-/**
- * 视频截图保存图片格式。
- */
-enum class ScreenshotImageFormat {
-    PNG,
-    JPEG
-}
-
-/**
  * 字幕水平对齐方式。
  */
 enum class SubtitleAlignment {
@@ -81,20 +63,20 @@ enum class SubtitleAlignment {
 }
 
 /**
- * 视频列表视图模式。
+ * 主界面默认打开的视频模块（全部视频 / 文件夹 / 片单）。
  */
-enum class LibraryViewMode {
-    LIST,
-    LIST_FULL_NAME,
-    GRID
+enum class DefaultVideoSection {
+    ALL_VIDEOS,
+    FOLDERS,
+    PLAYLISTS
 }
 
 /**
- * 文件夹展示模式（平铺文件夹 / 树状目录）。
+ * 媒体库展示视图模式（列表 / 双列网格）。
  */
-enum class FolderDisplayMode {
-    FLAT,
-    TREE
+enum class LibraryViewMode {
+    LIST,
+    GRID
 }
 
 /**
@@ -120,11 +102,23 @@ enum class SortOrder {
 }
 
 /**
+ * 播放页左右两侧上下滑动手势功能。
+ */
+enum class VerticalSwipeAction {
+    /** 调节屏幕亮度 */
+    BRIGHTNESS,
+    /** 调节系统媒体音量 */
+    VOLUME,
+    /** 关闭该侧上下滑动手势 */
+    NONE
+}
+
+/**
  * 播放页手势分项配置。
  */
 data class GesturePreferences(
-    val brightnessEnabled: Boolean = true,
-    val volumeEnabled: Boolean = true,
+    val leftVerticalSwipeAction: VerticalSwipeAction = VerticalSwipeAction.BRIGHTNESS,
+    val rightVerticalSwipeAction: VerticalSwipeAction = VerticalSwipeAction.VOLUME,
     val horizontalSeekEnabled: Boolean = true,
     val doubleTapPlayPauseEnabled: Boolean = true,
     val doubleTapEdgeSeekEnabled: Boolean = true,
@@ -132,7 +126,17 @@ data class GesturePreferences(
     val pinchZoomEnabled: Boolean = true,
     /** 单次快进/快退步长（秒），常用值 5、10、15、30 */
     val seekStepSeconds: Int = 10
-)
+) {
+    /** 是否至少有一侧上下滑动映射为调节亮度（用于兼容旧键写入）。 */
+    val brightnessEnabled: Boolean
+        get() = leftVerticalSwipeAction == VerticalSwipeAction.BRIGHTNESS ||
+            rightVerticalSwipeAction == VerticalSwipeAction.BRIGHTNESS
+
+    /** 是否至少有一侧上下滑动映射为调节音量（用于兼容旧键写入）。 */
+    val volumeEnabled: Boolean
+        get() = leftVerticalSwipeAction == VerticalSwipeAction.VOLUME ||
+            rightVerticalSwipeAction == VerticalSwipeAction.VOLUME
+}
 
 /**
  * 字幕完整视觉样式与纵向拖拽定位配置。
@@ -164,14 +168,13 @@ data class SubtitleStylePreferences(
  * 应用全局用户偏好快照（由 DataStore 响应式提供）。
  */
 data class PlayerPreferences(
-    // 外观、液态玻璃与壁纸
+    // 外观与液态玻璃
     val darkMode: AppDarkMode = AppDarkMode.SYSTEM,
     val glassTier: GlassTierPreference = GlassTierPreference.AUTO,
-    val customWallpaperUri: String = "",
 
     // 媒体库视图、排序、过滤与隐藏文件扫描
+    val defaultVideoSection: DefaultVideoSection = DefaultVideoSection.ALL_VIDEOS,
     val videoViewMode: LibraryViewMode = LibraryViewMode.LIST,
-    val folderDisplayMode: FolderDisplayMode = FolderDisplayMode.FLAT,
     val sortBy: VideoSortBy = VideoSortBy.DATE_MODIFIED,
     val sortOrder: SortOrder = SortOrder.DESCENDING,
     val showRecentSection: Boolean = true,
@@ -201,16 +204,11 @@ data class PlayerPreferences(
     val showTopBarBattery: Boolean = true,
     val showRemainingTime: Boolean = false,
 
-    // 视频截图设置
-    val screenshotNamingMode: ScreenshotNamingMode = ScreenshotNamingMode.VIDEO_NAME_AND_TIME,
-    val screenshotFormat: ScreenshotImageFormat = ScreenshotImageFormat.PNG,
-
     // 手势与字幕
     val gestures: GesturePreferences = GesturePreferences(),
     val subtitleStyle: SubtitleStylePreferences = SubtitleStylePreferences(),
 
-    // 私密保险箱入口、解锁与提示偏好
-    val hideVaultEntry: Boolean = false,
+    // 私密保险箱解锁与提示偏好
     val vaultBiometricEnabled: Boolean = true,
     /** 是否已关闭保险箱顶部“安全存储提醒（防卸载丢失）”卡片，关闭后不再提示 */
     val vaultStorageNoticeDismissed: Boolean = false,

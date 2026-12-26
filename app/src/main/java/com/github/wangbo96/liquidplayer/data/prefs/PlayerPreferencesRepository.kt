@@ -25,7 +25,7 @@ private val Context.liquidPreferencesDataStore: DataStore<Preferences> by prefer
 /**
  * 基于 Jetpack DataStore Preferences 的用户偏好仓库。
  * 负责统一读写外观主题、液态玻璃档位、解码器、手势开关、断点策略、顶栏显示、
- * 截图格式、字幕样式及拖拽位置、黑名单文件夹与保险箱隐藏入口等全部配置。
+ * 字幕样式及拖拽位置、黑名单文件夹与保险箱隐藏入口等全部配置。
  */
 class PlayerPreferencesRepository(context: Context) {
 
@@ -61,20 +61,16 @@ class PlayerPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.GLASS_TIER] = tier.name }
     }
 
-    suspend fun setCustomWallpaperUri(uri: String) {
-        dataStore.edit { it[Keys.CUSTOM_WALLPAPER_URI] = uri.trim() }
-    }
-
     // endregion
 
     // region 媒体库浏览、排序、黑名单与隐藏文件
 
-    suspend fun setVideoViewMode(mode: LibraryViewMode) {
-        dataStore.edit { it[Keys.VIDEO_VIEW_MODE] = mode.name }
+    suspend fun setDefaultVideoSection(section: DefaultVideoSection) {
+        dataStore.edit { it[Keys.DEFAULT_VIDEO_SECTION] = section.name }
     }
 
-    suspend fun setFolderDisplayMode(mode: FolderDisplayMode) {
-        dataStore.edit { it[Keys.FOLDER_DISPLAY_MODE] = mode.name }
+    suspend fun setVideoViewMode(mode: LibraryViewMode) {
+        dataStore.edit { it[Keys.VIDEO_VIEW_MODE] = mode.name }
     }
 
     suspend fun setSort(sortBy: VideoSortBy, sortOrder: SortOrder) {
@@ -203,14 +199,6 @@ class PlayerPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.SHOW_REMAINING_TIME] = show }
     }
 
-    suspend fun setScreenshotNamingMode(mode: ScreenshotNamingMode) {
-        dataStore.edit { it[Keys.SCREENSHOT_NAMING_MODE] = mode.name }
-    }
-
-    suspend fun setScreenshotFormat(format: ScreenshotImageFormat) {
-        dataStore.edit { it[Keys.SCREENSHOT_FORMAT] = format.name }
-    }
-
     // endregion
 
     // region 手势设置
@@ -219,6 +207,8 @@ class PlayerPreferencesRepository(context: Context) {
         dataStore.edit { prefs ->
             val current = readGesturePreferences(prefs)
             val updated = transform(current)
+            prefs[Keys.GESTURE_LEFT_VERTICAL_ACTION] = updated.leftVerticalSwipeAction.name
+            prefs[Keys.GESTURE_RIGHT_VERTICAL_ACTION] = updated.rightVerticalSwipeAction.name
             prefs[Keys.GESTURE_BRIGHTNESS] = updated.brightnessEnabled
             prefs[Keys.GESTURE_VOLUME] = updated.volumeEnabled
             prefs[Keys.GESTURE_HORIZONTAL_SEEK] = updated.horizontalSeekEnabled
@@ -273,10 +263,6 @@ class PlayerPreferencesRepository(context: Context) {
 
     // region 私密保险箱开关
 
-    suspend fun setHideVaultEntry(hidden: Boolean) {
-        dataStore.edit { it[Keys.HIDE_VAULT_ENTRY] = hidden }
-    }
-
     suspend fun setVaultBiometricEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.VAULT_BIOMETRIC_ENABLED] = enabled }
     }
@@ -310,9 +296,8 @@ class PlayerPreferencesRepository(context: Context) {
         return PlayerPreferences(
             darkMode = parseEnum(prefs[Keys.DARK_MODE], AppDarkMode.SYSTEM),
             glassTier = parseEnum(prefs[Keys.GLASS_TIER], GlassTierPreference.AUTO),
-            customWallpaperUri = prefs[Keys.CUSTOM_WALLPAPER_URI].orEmpty(),
+            defaultVideoSection = parseEnum(prefs[Keys.DEFAULT_VIDEO_SECTION], DefaultVideoSection.ALL_VIDEOS),
             videoViewMode = parseEnum(prefs[Keys.VIDEO_VIEW_MODE], LibraryViewMode.LIST),
-            folderDisplayMode = parseEnum(prefs[Keys.FOLDER_DISPLAY_MODE], FolderDisplayMode.FLAT),
             sortBy = parseEnum(prefs[Keys.SORT_BY], VideoSortBy.DATE_MODIFIED),
             sortOrder = parseEnum(prefs[Keys.SORT_ORDER], SortOrder.DESCENDING),
             showRecentSection = prefs[Keys.SHOW_RECENT_SECTION] ?: true,
@@ -335,14 +320,8 @@ class PlayerPreferencesRepository(context: Context) {
             showTopBarClock = prefs[Keys.SHOW_TOPBAR_CLOCK] ?: true,
             showTopBarBattery = prefs[Keys.SHOW_TOPBAR_BATTERY] ?: true,
             showRemainingTime = prefs[Keys.SHOW_REMAINING_TIME] ?: false,
-            screenshotNamingMode = parseEnum(
-                prefs[Keys.SCREENSHOT_NAMING_MODE],
-                ScreenshotNamingMode.VIDEO_NAME_AND_TIME
-            ),
-            screenshotFormat = parseEnum(prefs[Keys.SCREENSHOT_FORMAT], ScreenshotImageFormat.PNG),
             gestures = readGesturePreferences(prefs),
             subtitleStyle = readSubtitleStylePreferences(prefs),
-            hideVaultEntry = prefs[Keys.HIDE_VAULT_ENTRY] ?: false,
             vaultBiometricEnabled = prefs[Keys.VAULT_BIOMETRIC_ENABLED] ?: true,
             vaultStorageNoticeDismissed = prefs[Keys.VAULT_STORAGE_NOTICE_DISMISSED] ?: false,
             autoCheckUpdate = prefs[Keys.AUTO_CHECK_UPDATE] ?: true,
@@ -352,9 +331,20 @@ class PlayerPreferencesRepository(context: Context) {
     }
 
     private fun readGesturePreferences(prefs: Preferences): GesturePreferences {
+        // 兼容旧版本布尔开关：首次升级且未写入新枚举键时，按原左右开关自动迁移
+        val legacyLeftDefault = if (prefs[Keys.GESTURE_BRIGHTNESS] == false) {
+            VerticalSwipeAction.NONE
+        } else {
+            VerticalSwipeAction.BRIGHTNESS
+        }
+        val legacyRightDefault = if (prefs[Keys.GESTURE_VOLUME] == false) {
+            VerticalSwipeAction.NONE
+        } else {
+            VerticalSwipeAction.VOLUME
+        }
         return GesturePreferences(
-            brightnessEnabled = prefs[Keys.GESTURE_BRIGHTNESS] ?: true,
-            volumeEnabled = prefs[Keys.GESTURE_VOLUME] ?: true,
+            leftVerticalSwipeAction = parseEnum(prefs[Keys.GESTURE_LEFT_VERTICAL_ACTION], legacyLeftDefault),
+            rightVerticalSwipeAction = parseEnum(prefs[Keys.GESTURE_RIGHT_VERTICAL_ACTION], legacyRightDefault),
             horizontalSeekEnabled = prefs[Keys.GESTURE_HORIZONTAL_SEEK] ?: true,
             doubleTapPlayPauseEnabled = prefs[Keys.GESTURE_DOUBLE_TAP_PLAY] ?: true,
             doubleTapEdgeSeekEnabled = prefs[Keys.GESTURE_DOUBLE_TAP_SEEK] ?: true,
@@ -396,10 +386,9 @@ class PlayerPreferencesRepository(context: Context) {
     private object Keys {
         val DARK_MODE = stringPreferencesKey("dark_mode")
         val GLASS_TIER = stringPreferencesKey("glass_tier")
-        val CUSTOM_WALLPAPER_URI = stringPreferencesKey("custom_wallpaper_uri")
 
+        val DEFAULT_VIDEO_SECTION = stringPreferencesKey("default_video_section")
         val VIDEO_VIEW_MODE = stringPreferencesKey("video_view_mode")
-        val FOLDER_DISPLAY_MODE = stringPreferencesKey("folder_display_mode")
         val SORT_BY = stringPreferencesKey("sort_by")
         val SORT_ORDER = stringPreferencesKey("sort_order")
         val SHOW_RECENT_SECTION = booleanPreferencesKey("show_recent_section")
@@ -426,9 +415,8 @@ class PlayerPreferencesRepository(context: Context) {
         val SHOW_TOPBAR_BATTERY = booleanPreferencesKey("show_topbar_battery")
         val SHOW_REMAINING_TIME = booleanPreferencesKey("show_remaining_time")
 
-        val SCREENSHOT_NAMING_MODE = stringPreferencesKey("screenshot_naming_mode")
-        val SCREENSHOT_FORMAT = stringPreferencesKey("screenshot_format")
-
+        val GESTURE_LEFT_VERTICAL_ACTION = stringPreferencesKey("gesture_left_vertical_action")
+        val GESTURE_RIGHT_VERTICAL_ACTION = stringPreferencesKey("gesture_right_vertical_action")
         val GESTURE_BRIGHTNESS = booleanPreferencesKey("gesture_brightness")
         val GESTURE_VOLUME = booleanPreferencesKey("gesture_volume")
         val GESTURE_HORIZONTAL_SEEK = booleanPreferencesKey("gesture_horizontal_seek")
@@ -454,7 +442,6 @@ class PlayerPreferencesRepository(context: Context) {
         val SUB_BOTTOM_MARGIN_FRACTION = floatPreferencesKey("sub_bottom_margin_fraction")
         val SUB_SYNC_OFFSET_MS = longPreferencesKey("sub_sync_offset_ms")
 
-        val HIDE_VAULT_ENTRY = booleanPreferencesKey("hide_vault_entry")
         val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
         val VAULT_STORAGE_NOTICE_DISMISSED = booleanPreferencesKey("vault_storage_notice_dismissed")
 

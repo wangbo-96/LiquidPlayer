@@ -59,5 +59,9 @@ data class MediaEntity(
     /** 是否来自隐藏目录或含 .nomedia 文件夹的文件系统补充扫描 */
     val isHiddenSource: Boolean = false,
     /** 最近一次扫描刷新时间（毫秒） */
-    val lastScannedAtMs: Long = 0L
+    val lastScannedAtMs: Long = 0L,
+    /** 用户手动选择的自定义封面本地绝对路径（位于 filesDir/covers/），为空表示自动抽帧 */
+    val customCoverPath: String = "",
+    /** 自定义封面最后更新时间戳（毫秒），用于生成防 Coil 缓存的展示 URI */
+    val customCoverUpdatedAtMs: Long = 0L
 )

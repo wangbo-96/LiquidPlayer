@@ -1,6 +1,8 @@
 package com.github.wangbo96.liquidplayer.design.screen
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -44,11 +46,11 @@ import com.github.wangbo96.liquidplayer.design.icons.rounded.BatteryChargingFull
 import com.github.wangbo96.liquidplayer.design.icons.rounded.BatteryStd
 import com.github.wangbo96.liquidplayer.design.icons.rounded.Bedtime
 import com.github.wangbo96.liquidplayer.design.icons.rounded.Brightness6
-import com.github.wangbo96.liquidplayer.design.icons.rounded.CameraAlt
 import com.github.wangbo96.liquidplayer.design.icons.rounded.Cast
 import com.github.wangbo96.liquidplayer.design.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
 import com.github.wangbo96.liquidplayer.design.icons.rounded.Equalizer
+import com.github.wangbo96.liquidplayer.design.icons.rounded.ExpandMore
 import com.github.wangbo96.liquidplayer.design.icons.rounded.FastForward
 import com.github.wangbo96.liquidplayer.design.icons.rounded.Flip
 import com.github.wangbo96.liquidplayer.design.icons.rounded.Headphones
@@ -84,9 +86,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.wangbo96.liquidplayer.design.components.LiquidCapsuleButton
@@ -98,6 +102,7 @@ import com.github.wangbo96.liquidplayer.design.components.LiquidGlassSlider
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassSwitch
 import com.github.wangbo96.liquidplayer.design.components.LiquidIconButton
 import com.github.wangbo96.liquidplayer.design.components.LiquidModalGlassPanel
+import com.github.wangbo96.liquidplayer.design.components.liquidPressHighlight
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousCapsuleShape
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
@@ -148,6 +153,7 @@ data class PlayerHudCallbacks(
     val onSwitchBackgroundAudio: () -> Unit = {},
     val onToggleScreenLock: () -> Unit = {},
     val onChangePlaybackSpeed: (Float) -> Unit = {},
+    val onUnlockLockedSpeed: () -> Unit = {},
     val onChangeAspectRatio: (AspectRatioMode) -> Unit = {},
     val onToggleMirror: () -> Unit = {},
     val onResetZoom: () -> Unit = {},
@@ -156,7 +162,6 @@ data class PlayerHudCallbacks(
     val onSetAbPointB: () -> Unit = {},
     val onClearAbRepeat: () -> Unit = {},
     val onSelectSleepTimer: (mode: SleepTimerMode, minutes: Int) -> Unit = { _, _ -> },
-    val onTakeScreenshot: () -> Unit = {},
     val onSelectAudioTrack: (trackId: String) -> Unit = {},
     val onToggleSubtitles: (Boolean) -> Unit = {},
     val onSelectSubtitleTrack: (trackId: String) -> Unit = {},
@@ -175,8 +180,9 @@ data class PlayerHudCallbacks(
 /**
  * 全屏液态玻璃视频控制浮层（Player HUD）：
  * - 参考 Arc Player 极简通透播放布局并融合暗晶液态玻璃材质（`forceDarkGlass = true` + [LiquidGlassSpecs.PlayerHud]）；
- * - 顶部独立通栏标题 + 左上返回/软硬解 + 右上竖排工具（横屏自动合并单行），严格避开挖孔屏与状态栏安全区；
- * - 画面中央保持纯净无按钮遮挡；底部采用三段式结构（快捷图标排、全宽进度条与左右时间、一体化三段暗晶主控条）。
+ * - 顶部返回键与文件名（含可选时钟/电量/投屏状态）收拢于同一块暗晶玻璃面板，右上竖排工具含软硬解切换（横屏自动合并单行），严格避开挖孔屏与状态栏安全区；
+ * - 画面中央保持纯净无按钮遮挡；底部快捷图标、全宽进度条与主控按钮统一收拢在一块暗晶液态玻璃面板中；
+ * - 控制栏隐藏状态下横向滑动调节进度时，底部临时浮现紧凑玻璃进度条并在滑动结束后自动隐藏。
  */
 @Composable
 fun PlayerHudOverlay(
@@ -209,11 +215,9 @@ fun PlayerHudOverlay(
         else -> (displayPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     }
     val isGestureSeeking = !isScrubbing && gestureSeekPreview != null
-    val bufferedFraction = if (durationMs > 0L) {
-        (state.bufferedPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        null
-    }
+    // 本地视频播放器的 ExoPlayer bufferedPosition 仅反映内存 15-30s 预读区而非网络缓冲，
+    // 拖动进度条时会停留在旧缓冲位置或超出圆点右侧，因此本地播放进度条不额外绘制缓冲段
+    val bufferedFraction: Float? = null
 
     val abMarkerFractions = remember(state.abRepeatStartMs, state.abRepeatEndMs, durationMs) {
         if (durationMs <= 0L) {
@@ -302,7 +306,7 @@ fun PlayerHudOverlay(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // 顶部轻暗角衬托（叠加顶部挖孔/状态栏安全区高度，保证标题与工具图标清晰可读）
+                    // 顶部轻暗角衬托（保持通透以突出顶栏玻璃信息面板与右侧玻璃工具条的边缘折射）
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -310,11 +314,11 @@ fun PlayerHudOverlay(
                             .align(Alignment.TopCenter)
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent),
+                                    colors = listOf(Color.Black.copy(alpha = 0.42f), Color.Transparent),
                                 )
                             ),
                     )
-                    // 底部轻暗角衬托（托起快捷图标、通栏进度条与底端主控条）
+                    // 底部轻暗角衬托（保持通透以突出底部一体化暗晶液态玻璃面板的实时折射轮廓）
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -322,12 +326,12 @@ fun PlayerHudOverlay(
                             .align(Alignment.BottomCenter)
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f)),
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f)),
                                 )
                             ),
                     )
 
-                    // 3a. 顶部标题区与侧边/右上工具区（竖屏复刻 Arc Player 标题独立通栏 + 右侧竖排；横屏收为单行）
+                    // 3a. 顶部标题区与右上工具区（返回键与文件名同处一块玻璃面板，竖屏工具竖排于右上；横屏收为单行）
                     PlayerTopControlArea(
                         state = state,
                         isLandscape = isLandscape,
@@ -345,10 +349,6 @@ fun PlayerHudOverlay(
                             callbacks.onInteractionTick()
                             activePanel = PlayerToolPanel.AudioFx
                         },
-                        onTakeScreenshot = {
-                            callbacks.onInteractionTick()
-                            callbacks.onTakeScreenshot()
-                        },
                         onOpenDlnaCast = {
                             callbacks.onInteractionTick()
                             callbacks.onOpenDlnaCast()
@@ -356,11 +356,12 @@ fun PlayerHudOverlay(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
 
-                    // 3b. 底部三段式 Arc Player 控制底座（快捷图标排 -> 进度条与时间 -> 一体化暗晶主控条）
+                    // 3b. 底部一体化暗晶液态玻璃控制面板（快捷图标排 + 进度条与时间 + 底端三段主控按钮）
                     PlayerBottomControlArea(
                         state = state,
                         isLandscape = isLandscape,
                         displayPositionMs = displayPositionMs,
+                        durationMs = durationMs,
                         sliderFraction = sliderFraction,
                         isGestureSeeking = isGestureSeeking,
                         bufferedFraction = bufferedFraction,
@@ -439,6 +440,33 @@ fun PlayerHudOverlay(
                     )
                 }
             }
+
+            // 3.5. 控制栏隐藏期间横向滑动调节进度：临时浮现底部玻璃进度条，滑动结束后自动隐藏
+            val showTransientSeekBar = shouldShowTransientSeekBar(
+                isScreenLocked = state.isScreenLocked,
+                controlsVisible = state.controlsVisible,
+                hasActiveToolPanel = activePanel != PlayerToolPanel.None,
+                isGestureSeeking = isGestureSeeking,
+                durationMs = durationMs,
+            )
+            AnimatedVisibility(
+                visible = showTransientSeekBar,
+                enter = fadeIn(tween(durationMillis = 150)) + slideInVertically(tween(durationMillis = 180)) { it / 4 },
+                exit = fadeOut(tween(durationMillis = 260)) + slideOutVertically(tween(durationMillis = 260)) { it / 4 },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                PlayerTransientSeekBarPanel(
+                    state = state,
+                    isLandscape = isLandscape,
+                    displayPositionMs = displayPositionMs,
+                    durationMs = durationMs,
+                    sliderFraction = sliderFraction,
+                    isGestureSeeking = isGestureSeeking,
+                    bufferedFraction = bufferedFraction,
+                    abMarkerFractions = abMarkerFractions,
+                    backdrop = playerBackdrop,
+                )
+            }
         }
 
         // 4. 顶部手势与进度条拖动提示胶囊（亮度 / 音量 / 进度差气泡 / 2x 长按倍速 / AB 点 / 缩放）
@@ -457,24 +485,64 @@ fun PlayerHudOverlay(
             state.isLongPressSpeedActive -> PlayerGestureHintUi.Speed2x(2.0f)
             else -> PlayerGestureHintUi.None
         }
-        val hintTopPadding = when {
-            isLandscape && state.controlsVisible -> 60.dp
-            isLandscape -> 48.dp
-            else -> 72.dp
+        // 固定顶部提示胶囊垂直位置，不随控制栏显隐来回跳动，同时完整避让顶栏玻璃信息面板
+        val hintTopPadding = if (isLandscape) 72.dp else 82.dp
+
+        // 保留最后一次有效提示内容并通过 liquidGlass 的 layerBlock 单层淡入淡出，
+        // 避免 AnimatedVisibility 嵌套离屏层与退场瞬拆导致矩形背景闪现
+        var displayedHint by remember { mutableStateOf<PlayerGestureHintUi>(PlayerGestureHintUi.None) }
+        val hasActiveHint = effectiveHint !is PlayerGestureHintUi.None
+        if (hasActiveHint) {
+            displayedHint = effectiveHint
         }
-        AnimatedVisibility(
-            visible = effectiveHint !is PlayerGestureHintUi.None,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .windowInsetsPadding(topSafeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .padding(top = hintTopPadding),
-        ) {
-            if (effectiveHint !is PlayerGestureHintUi.None) {
+        val hintAlpha by animateFloatAsState(
+            targetValue = if (hasActiveHint) 1f else 0f,
+            animationSpec = tween(durationMillis = if (hasActiveHint) 140 else 180),
+            label = "player_gesture_hint_alpha",
+        )
+        val hintToRender = if (hasActiveHint) effectiveHint else displayedHint
+        if ((hasActiveHint || hintAlpha > 0.01f) && hintToRender !is PlayerGestureHintUi.None) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(topSafeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(top = hintTopPadding),
+            ) {
                 PlayerGestureHintCapsule(
-                    hint = effectiveHint,
+                    hint = hintToRender,
                     backdrop = playerBackdrop,
+                    alphaProvider = { hintAlpha },
+                )
+            }
+        }
+
+        // 4b. 手势锁定倍速后，仅在控制浮层显示且无其他提示胶囊时提供一键恢复原倍速入口
+        val showLockedSpeedBanner = state.isSpeedLocked &&
+            state.controlsVisible &&
+            !state.isScreenLocked &&
+            activePanel == PlayerToolPanel.None &&
+            !hasActiveHint
+        val lockedBannerAlpha by animateFloatAsState(
+            targetValue = if (showLockedSpeedBanner) 1f else 0f,
+            animationSpec = tween(durationMillis = if (showLockedSpeedBanner) 140 else 180),
+            label = "player_locked_speed_banner_alpha",
+        )
+        if (showLockedSpeedBanner || lockedBannerAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(topSafeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(top = hintTopPadding),
+            ) {
+                LockedSpeedBannerCapsule(
+                    lockedSpeed = state.playbackSpeed,
+                    restoreSpeed = state.lockedSpeedRestoreTarget ?: 1.0f,
+                    backdrop = playerBackdrop,
+                    alphaProvider = { lockedBannerAlpha },
+                    onUnlockClick = {
+                        callbacks.onInteractionTick()
+                        callbacks.onUnlockLockedSpeed()
+                    },
                 )
             }
         }
@@ -534,9 +602,26 @@ fun PlayerHudOverlay(
 }
 
 /**
- * 播放页顶部控制区（参考 Arc Player 结构）：
- * - 竖屏：第一行独立通栏居中显示完整文件名与可选时钟/电量，第二行左侧放返回与硬/软解切换，右侧沿屏幕边缘竖排旋转、音效、截图与投屏；
- * - 横屏：宽度充裕而高度紧凑，合并为单行顶栏，避免右侧竖排与底部控制区碰撞。
+ * 判断是否应在控制栏隐藏期间临时展示底部手势进度条（仅未锁屏、控制栏隐藏、无展开面板且处于横向滑动调进度时显示）。
+ */
+fun shouldShowTransientSeekBar(
+    isScreenLocked: Boolean,
+    controlsVisible: Boolean,
+    hasActiveToolPanel: Boolean,
+    isGestureSeeking: Boolean,
+    durationMs: Long,
+): Boolean {
+    return !isScreenLocked &&
+        !controlsVisible &&
+        !hasActiveToolPanel &&
+        isGestureSeeking &&
+        durationMs > 0L
+}
+
+/**
+ * 播放页顶部控制区（全暗晶液态玻璃组件体系）：
+ * - 竖屏：第一行单一暗晶玻璃面板内左侧为返回键、右侧为文件名与时钟/电量/投屏状态；第二行右上为竖排液态玻璃工具胶囊面板（软硬解/旋转/音效/投屏）；
+ * - 横屏：单行排布，左为一体化玻璃面板（返回键 + 文件名与状态信息），右为单块横排玻璃工具胶囊面板。
  */
 @Composable
 private fun PlayerTopControlArea(
@@ -547,7 +632,6 @@ private fun PlayerTopControlArea(
     onToggleDecoder: () -> Unit,
     onToggleOrientation: () -> Unit,
     onOpenAudioEffects: () -> Unit,
-    onTakeScreenshot: () -> Unit,
     onOpenDlnaCast: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -560,58 +644,66 @@ private fun PlayerTopControlArea(
         )
 
     if (isLandscape) {
+        val toolButtonSize = 36.dp
         Row(
             modifier = safeModifier.padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            PlayerHudIconButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = liquidText("返回", "Back"),
-                onClick = onBackClick,
+            PlayerTopInfoGlassPanel(
+                state = state,
+                backButtonSize = toolButtonSize,
+                horizontalEndPadding = 14.dp,
+                verticalPadding = 4.dp,
+                metaTopPadding = 1.dp,
+                backdrop = backdrop,
+                onBackClick = onBackClick,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(modifier = Modifier.width(6.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = state.title.ifBlank { "Liquid Player" },
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                PlayerStatusMetaRow(state = state, centered = false)
-            }
-            Spacer(modifier = Modifier.width(8.dp))
+
+            // 右上角全部工具统一收纳于单块暗晶液态玻璃面板
             Row(
+                modifier = Modifier
+                    .liquidGlass(
+                        shape = ContinuousCapsuleShape,
+                        backdrop = backdrop,
+                        spec = LiquidGlassSpecs.PlayerHud,
+                        forceDarkGlass = true,
+                    )
+                    .clip(ContinuousCapsuleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                DecoderModeChip(
+                DecoderModePanelButton(
                     decoderMode = state.decoderMode,
-                    backdrop = backdrop,
+                    size = toolButtonSize,
                     onClick = onToggleDecoder,
                 )
                 PlayerHudIconButton(
                     icon = Icons.Rounded.ScreenRotation,
                     contentDescription = liquidText("旋转屏幕", "Rotate Screen"),
+                    buttonSize = toolButtonSize,
                     onClick = onToggleOrientation,
                 )
                 PlayerHudIconButton(
                     icon = Icons.Rounded.Equalizer,
                     contentDescription = liquidText("均衡器与音效", "Audio Effects"),
                     active = state.audioEffect.enabled,
+                    buttonSize = toolButtonSize,
                     onClick = onOpenAudioEffects,
-                )
-                PlayerHudIconButton(
-                    icon = Icons.Rounded.CameraAlt,
-                    contentDescription = liquidText("视频截图", "Screenshot"),
-                    onClick = onTakeScreenshot,
                 )
                 PlayerHudIconButton(
                     icon = if (state.isDlnaCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
                     contentDescription = liquidText("DLNA 无线投屏", "Cast via DLNA"),
                     active = state.isDlnaCasting,
                     activeTint = Color(0xFF34D399),
+                    buttonSize = toolButtonSize,
                     onClick = onOpenDlnaCast,
                 )
             }
@@ -619,62 +711,55 @@ private fun PlayerTopControlArea(
         return
     }
 
-    // 竖屏：复刻 Arc Player 顶部通栏文件名 + 左上返回 + 右上竖排工具栏
+    // 竖屏：返回键与文件名/状态信息共处一块顶部玻璃面板 + 右上竖排一体化玻璃工具条
     Column(
-        modifier = safeModifier.padding(top = 6.dp),
+        modifier = safeModifier.padding(top = 8.dp, start = 14.dp, end = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = state.title.ifBlank { "Liquid Player" },
-            color = Color.White.copy(alpha = 0.88f),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-        )
-        PlayerStatusMetaRow(
+        PlayerTopInfoGlassPanel(
             state = state,
-            centered = true,
+            backButtonSize = 40.dp,
+            horizontalEndPadding = 16.dp,
+            verticalPadding = 6.dp,
+            metaTopPadding = 2.dp,
+            backdrop = backdrop,
+            onBackClick = onBackClick,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 2.dp, start = 20.dp, end = 20.dp),
+                .widthIn(max = 720.dp)
+                .fillMaxWidth(),
         )
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.Top,
         ) {
-            // 左上：返回箭头 + 软/硬解快捷切换
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            // 右上竖排一体化暗晶玻璃工具面板：硬/软解切换 / 屏幕旋转 / 音效均衡器 / DLNA 投屏
+            Column(
+                modifier = Modifier
+                    .liquidGlass(
+                        shape = ContinuousCapsuleShape,
+                        backdrop = backdrop,
+                        spec = LiquidGlassSpecs.PlayerHud,
+                        forceDarkGlass = true,
+                    )
+                    .clip(ContinuousCapsuleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                PlayerHudIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = liquidText("返回", "Back"),
-                    onClick = onBackClick,
-                )
-                DecoderModeChip(
+                DecoderModePanelButton(
                     decoderMode = state.decoderMode,
-                    backdrop = backdrop,
+                    size = 40.dp,
                     onClick = onToggleDecoder,
                 )
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            // 右上竖排：屏幕旋转 / 音效均衡器 / 截图 / DLNA 投屏
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
                 PlayerHudIconButton(
                     icon = Icons.Rounded.ScreenRotation,
                     contentDescription = liquidText("旋转屏幕", "Rotate Screen"),
@@ -685,11 +770,6 @@ private fun PlayerTopControlArea(
                     contentDescription = liquidText("均衡器与音效", "Audio Effects"),
                     active = state.audioEffect.enabled,
                     onClick = onOpenAudioEffects,
-                )
-                PlayerHudIconButton(
-                    icon = Icons.Rounded.CameraAlt,
-                    contentDescription = liquidText("视频截图", "Screenshot"),
-                    onClick = onTakeScreenshot,
                 )
                 PlayerHudIconButton(
                     icon = if (state.isDlnaCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
@@ -704,12 +784,73 @@ private fun PlayerTopControlArea(
 }
 
 /**
+ * 顶栏一体化返回与文件名暗晶玻璃面板，面板内部不再叠加二层玻璃以避免嵌套折射。
+ */
+@Composable
+private fun PlayerTopInfoGlassPanel(
+    state: PlayerHudUiState,
+    backButtonSize: Dp,
+    horizontalEndPadding: Dp,
+    verticalPadding: Dp,
+    metaTopPadding: Dp,
+    backdrop: Backdrop,
+    onBackClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val infoPanelShape = remember { ContinuousRoundedCornerShape(20.dp) }
+    val noopInteraction = remember { MutableInteractionSource() }
+    Row(
+        modifier = modifier
+            .liquidGlass(
+                shape = infoPanelShape,
+                backdrop = backdrop,
+                spec = LiquidGlassSpecs.PlayerHud,
+                forceDarkGlass = true,
+            )
+            .clip(infoPanelShape)
+            .clickable(
+                interactionSource = noopInteraction,
+                indication = null,
+                onClick = {},
+            )
+            .padding(
+                start = 6.dp,
+                end = horizontalEndPadding,
+                top = verticalPadding,
+                bottom = verticalPadding,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        PlayerHudIconButton(
+            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+            contentDescription = liquidText("返回", "Back"),
+            buttonSize = backButtonSize,
+            onClick = onBackClick,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = state.title.ifBlank { "Liquid Player" },
+                color = Color.White.copy(alpha = 0.94f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            PlayerStatusMetaRow(
+                state = state,
+                modifier = Modifier.padding(top = metaTopPadding),
+            )
+        }
+    }
+}
+
+/**
  * 顶栏可选轻量状态行（系统时钟 / 电池电量 / DLNA 投屏状态）。
  */
 @Composable
 private fun PlayerStatusMetaRow(
     state: PlayerHudUiState,
-    centered: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val hasClock = state.showClock && state.currentClockText.isNotBlank()
@@ -719,10 +860,7 @@ private fun PlayerStatusMetaRow(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(
-            space = 8.dp,
-            alignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
-        ),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (hasClock) {
             Text(
@@ -760,48 +898,193 @@ private fun PlayerStatusMetaRow(
 }
 
 /**
- * 硬解/软解（HW/SW）紧凑切换药丸。
+ * 位于右上角液态玻璃工具面板内部的硬解/软解（HW/SW）按钮，不叠加二层玻璃以避免嵌套折射。
  */
 @Composable
-private fun DecoderModeChip(
+private fun DecoderModePanelButton(
     decoderMode: DecoderMode,
-    backdrop: Backdrop,
+    size: Dp,
     onClick: () -> Unit,
 ) {
     val isSoftware = decoderMode == DecoderMode.Software
+    val bgColor = if (isSoftware) Color.White.copy(alpha = 0.18f) else Color.Transparent
     Box(
         modifier = Modifier
-            .liquidGlass(
-                shape = ContinuousCapsuleShape,
-                backdrop = backdrop,
-                spec = LiquidGlassSpecs.PlayerHud,
-                forceDarkGlass = true,
-            )
-            .clip(ContinuousCapsuleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .size(size)
+            .clip(CircleShape)
+            .background(bgColor)
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = if (isSoftware) "SW" else "HW",
-            color = if (isSoftware) Color(0xFFFBBF24) else Color.White,
+            color = if (isSoftware) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.94f),
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
         )
     }
 }
 
 /**
- * 播放页底部三段式控制区（参考 Arc Player 结构）：
- * 1. 进度条上方靠右对齐的横向快捷图标行（音轨字幕、后台听音、画中画、倍速、循环、AB 重复、睡眠定时）；
- * 2. 全宽流畅进度条与下方左右播放时间（及 AB/定时状态小徽章）；
- * 3. 底端一体化暗晶液态玻璃三段主控条（左：锁屏 ｜ 中：上一集 / 播放暂停 / 下一集 ｜ 右：画面比例与镜像）。
+ * 播放进度条与时间戳复用块：供底部一体化主控玻璃面板与横滑临时进度条共用。
+ */
+@Composable
+private fun PlayerProgressBarSection(
+    state: PlayerHudUiState,
+    displayPositionMs: Long,
+    durationMs: Long,
+    sliderFraction: Float,
+    isGestureSeeking: Boolean,
+    bufferedFraction: Float?,
+    abMarkerFractions: List<Float>,
+    interactive: Boolean,
+    onSliderChange: (Float) -> Unit,
+    onSliderChangeFinished: () -> Unit,
+) {
+    LiquidGlassSlider(
+        value = sliderFraction,
+        onValueChange = onSliderChange,
+        onValueChangeFinished = onSliderChangeFinished,
+        bufferedFraction = bufferedFraction,
+        markerFractions = abMarkerFractions,
+        interactive = interactive,
+        isExternallyDragging = isGestureSeeking,
+        forceDarkGlass = true,
+        trackHeight = 4.dp,
+        thumbSize = 15.dp,
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = formatDurationMs(displayPositionMs),
+            color = Color.White.copy(alpha = 0.88f),
+            style = TextStyle(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+        )
+        if (state.abRepeatStartMs != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            val abText = if (state.abRepeatEndMs != null) "A-B 循环" else "已设 A 点"
+            LiquidGlassPillBadge(
+                text = abText,
+                tintColor = Color(0xFFF59E0B),
+                contentColor = Color(0xFFFDE68A),
+                forceDarkGlass = true,
+            )
+        }
+        if (state.sleepTimerMode != SleepTimerMode.Off) {
+            Spacer(modifier = Modifier.width(6.dp))
+            val timerText = if (state.sleepTimerMode == SleepTimerMode.EndOfCurrentVideo) {
+                liquidText("播完即停", "Stop at end")
+            } else {
+                formatDurationMs(state.sleepTimerRemainingMs)
+            }
+            LiquidGlassPillBadge(
+                text = timerText,
+                tintColor = Color(0xFF38BDF8),
+                contentColor = Color(0xFFBAE6FD),
+                forceDarkGlass = true,
+            )
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        val rightTimeText = if (state.showRemainingTime && durationMs > 0L) {
+            "-${formatDurationMs((durationMs - displayPositionMs).coerceAtLeast(0L))}"
+        } else {
+            formatDurationMs(durationMs)
+        }
+        Text(
+            text = rightTimeText,
+            color = Color.White.copy(alpha = 0.82f),
+            style = TextStyle(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+        )
+    }
+}
+
+/**
+ * 控制栏隐藏时横向滑动调节进度的临时液态玻璃进度条面板：
+ * 仅展示进度条与左右时间，不拦截全屏触摸手势，滑动结束后随动画自动隐藏。
+ */
+@Composable
+private fun PlayerTransientSeekBarPanel(
+    state: PlayerHudUiState,
+    isLandscape: Boolean,
+    displayPositionMs: Long,
+    durationMs: Long,
+    sliderFraction: Float,
+    isGestureSeeking: Boolean,
+    bufferedFraction: Float?,
+    abMarkerFractions: List<Float>,
+    backdrop: Backdrop,
+    modifier: Modifier = Modifier,
+) {
+    val panelShape = remember { ContinuousRoundedCornerShape(20.dp) }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(
+                WindowInsets.displayCutout
+                    .union(WindowInsets.navigationBars)
+                    .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+            )
+            .padding(
+                start = 14.dp,
+                end = 14.dp,
+                bottom = if (isLandscape) 10.dp else 14.dp,
+            ),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .liquidGlass(
+                    shape = panelShape,
+                    backdrop = backdrop,
+                    spec = LiquidGlassSpecs.PlayerHud,
+                    forceDarkGlass = true,
+                )
+                .clip(panelShape)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            PlayerProgressBarSection(
+                state = state,
+                displayPositionMs = displayPositionMs,
+                durationMs = durationMs,
+                sliderFraction = sliderFraction,
+                isGestureSeeking = isGestureSeeking,
+                bufferedFraction = bufferedFraction,
+                abMarkerFractions = abMarkerFractions,
+                interactive = false,
+                onSliderChange = {},
+                onSliderChangeFinished = {},
+            )
+        }
+    }
+}
+
+/**
+ * 播放页底部一体化暗晶液态玻璃控制面板：
+ * 将快捷工具按钮行、流畅进度条与左右时间戳、以及底端三段主控按钮（锁屏 ｜ 上一集/播放暂停/下一集 ｜ 画面比例与镜像）
+ * 统一收纳于单块高通透暗晶液态玻璃容器中，避免多层叠加折射。
  */
 @Composable
 private fun PlayerBottomControlArea(
     state: PlayerHudUiState,
     isLandscape: Boolean,
     displayPositionMs: Long,
+    durationMs: Long,
     sliderFraction: Float,
     isGestureSeeking: Boolean,
     bufferedFraction: Float?,
@@ -819,12 +1102,14 @@ private fun PlayerBottomControlArea(
     onToggleRepeatOne: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val transportBarShape = remember { ContinuousRoundedCornerShape(18.dp) }
+    val bottomPanelShape = remember { ContinuousRoundedCornerShape(24.dp) }
+    val sideButtonShape = remember { ContinuousRoundedCornerShape(14.dp) }
+    val quickButtonSize = if (isLandscape) 36.dp else 40.dp
     val aspectModified = state.aspectRatioMode != AspectRatioMode.Fit || state.isMirrored || state.zoomScale != 1f
     val subtitlesActive = state.subtitlesEnabled && state.subtitleTracks.any { it.isSelected }
     val speedModified = kotlin.math.abs(state.playbackSpeed - 1.0f) > 0.01f
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(
@@ -833,256 +1118,235 @@ private fun PlayerBottomControlArea(
                     .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
             )
             .padding(
-                start = 16.dp,
-                end = 16.dp,
+                start = 14.dp,
+                end = 14.dp,
                 bottom = if (isLandscape) 10.dp else 14.dp,
             ),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        // 第 1 层：进度条上方靠右对齐的快捷图标行（窄屏可平滑横向滚动）
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PlayerHudIconButton(
-                    icon = Icons.Rounded.Subtitles,
-                    contentDescription = liquidText("音轨与字幕", "Audio & Subtitles"),
-                    active = subtitlesActive,
-                    onClick = { onOpenPanel(PlayerToolPanel.Tracks) },
-                )
-                PlayerHudIconButton(
-                    icon = Icons.Rounded.Headphones,
-                    contentDescription = liquidText("后台听音", "Background Audio"),
-                    onClick = onSwitchBackgroundAudio,
-                )
-                if (state.isPipSupported) {
-                    PlayerHudIconButton(
-                        icon = Icons.Rounded.PictureInPictureAlt,
-                        contentDescription = liquidText("画中画", "Picture-in-Picture"),
-                        onClick = onEnterPip,
-                    )
-                }
-                PlayerHudTextActionButton(
-                    text = formatCompactSpeed(state.playbackSpeed),
-                    active = speedModified,
-                    onClick = { onOpenPanel(PlayerToolPanel.Speed) },
-                )
-                PlayerHudIconButton(
-                    icon = if (state.isRepeatOne) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    contentDescription = if (state.isRepeatOne) liquidText("单集循环", "Loop One") else liquidText("顺序播放", "Play In Order"),
-                    active = state.isRepeatOne,
-                    onClick = onToggleRepeatOne,
-                )
-                PlayerHudTextActionButton(
-                    text = "A-B",
-                    active = state.abRepeatStartMs != null,
-                    activeTint = Color(0xFFFBBF24),
-                    onClick = { onOpenPanel(PlayerToolPanel.AbRepeat) },
-                )
-                PlayerHudIconButton(
-                    icon = Icons.Rounded.Bedtime,
-                    contentDescription = liquidText("睡眠定时", "Sleep Timer"),
-                    active = state.sleepTimerMode != SleepTimerMode.Off,
-                    activeTint = Color(0xFF7DD3FC),
-                    onClick = { onOpenPanel(PlayerToolPanel.SleepTimer) },
-                )
-            }
-        }
-
-        // 第 2 层：通栏白色进度条
-        LiquidGlassSlider(
-            value = sliderFraction,
-            onValueChange = onSliderChange,
-            onValueChangeFinished = onSliderChangeFinished,
-            bufferedFraction = bufferedFraction,
-            markerFractions = abMarkerFractions,
-            isExternallyDragging = isGestureSeeking,
-            forceDarkGlass = true,
-            trackHeight = 4.dp,
-            thumbSize = 16.dp,
-        )
-
-        // 进度条正下方：左侧当前时间 + 可选 AB/定时徽章 + 右侧总时长/剩余时间
-        Row(
+        Column(
             modifier = Modifier
+                .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = formatDurationMs(displayPositionMs),
-                color = Color.White.copy(alpha = 0.86f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            if (state.abRepeatStartMs != null) {
-                Spacer(modifier = Modifier.width(8.dp))
-                val abText = if (state.abRepeatEndMs != null) "A-B 循环" else "已设 A 点"
-                LiquidGlassPillBadge(
-                    text = abText,
-                    tintColor = Color(0xFFF59E0B),
-                    contentColor = Color(0xFFFDE68A),
-                    forceDarkGlass = true,
-                )
-            }
-            if (state.sleepTimerMode != SleepTimerMode.Off) {
-                Spacer(modifier = Modifier.width(6.dp))
-                val timerText = if (state.sleepTimerMode == SleepTimerMode.EndOfCurrentVideo) {
-                    liquidText("播完即停", "Stop at end")
-                } else {
-                    formatDurationMs(state.sleepTimerRemainingMs)
-                }
-                LiquidGlassPillBadge(
-                    text = timerText,
-                    tintColor = Color(0xFF38BDF8),
-                    contentColor = Color(0xFFBAE6FD),
-                    forceDarkGlass = true,
-                )
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            val rightTimeText = if (state.showRemainingTime && state.durationMs > 0L) {
-                "-${formatDurationMs((state.durationMs - displayPositionMs).coerceAtLeast(0L))}"
-            } else {
-                formatDurationMs(state.durationMs)
-            }
-            Text(
-                text = rightTimeText,
-                color = Color.White.copy(alpha = 0.80f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(if (isLandscape) 8.dp else 12.dp))
-
-        // 第 3 层：底端一体化暗晶液态玻璃三段主控条（左：锁屏 ｜ 中：上一集/播放暂停/下一集 ｜ 右：画面比例）
-        Row(
-            modifier = Modifier
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .height(if (isLandscape) 50.dp else 56.dp)
                 .liquidGlass(
-                    shape = transportBarShape,
+                    shape = bottomPanelShape,
                     backdrop = backdrop,
                     spec = LiquidGlassSpecs.PlayerHud,
                     forceDarkGlass = true,
                 )
-                .clip(transportBarShape),
-            verticalAlignment = Alignment.CenterVertically,
+                .clip(bottomPanelShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(
+                    horizontal = 14.dp,
+                    vertical = if (isLandscape) 6.dp else 10.dp,
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 左格：防误触锁屏
+            // 第 1 层：快捷图标行（窄屏可平滑横向滚动）
             Box(
-                modifier = Modifier
-                    .width(64.dp)
-                    .fillMaxHeight()
-                    .clickable(onClick = onToggleScreenLock),
+                modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.LockOpen,
-                    contentDescription = liquidText("锁定屏幕", "Lock Screen"),
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp),
-                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlayerHudIconButton(
+                        icon = Icons.Rounded.Subtitles,
+                        contentDescription = liquidText("音轨与字幕", "Audio & Subtitles"),
+                        active = subtitlesActive,
+                        buttonSize = quickButtonSize,
+                        onClick = { onOpenPanel(PlayerToolPanel.Tracks) },
+                    )
+                    PlayerHudIconButton(
+                        icon = Icons.Rounded.Headphones,
+                        contentDescription = liquidText("后台听音", "Background Audio"),
+                        buttonSize = quickButtonSize,
+                        onClick = onSwitchBackgroundAudio,
+                    )
+                    if (state.isPipSupported) {
+                        PlayerHudIconButton(
+                            icon = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = liquidText("画中画", "Picture-in-Picture"),
+                            buttonSize = quickButtonSize,
+                            onClick = onEnterPip,
+                        )
+                    }
+                    PlayerHudTextActionButton(
+                        text = formatCompactSpeed(state.playbackSpeed),
+                        active = speedModified,
+                        buttonHeight = quickButtonSize,
+                        onClick = { onOpenPanel(PlayerToolPanel.Speed) },
+                    )
+                    PlayerHudIconButton(
+                        icon = if (state.isRepeatOne) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = if (state.isRepeatOne) liquidText("单集循环", "Loop One") else liquidText("顺序播放", "Play In Order"),
+                        active = state.isRepeatOne,
+                        buttonSize = quickButtonSize,
+                        onClick = onToggleRepeatOne,
+                    )
+                    PlayerHudTextActionButton(
+                        text = "A-B",
+                        active = state.abRepeatStartMs != null,
+                        activeTint = Color(0xFFFBBF24),
+                        buttonHeight = quickButtonSize,
+                        onClick = { onOpenPanel(PlayerToolPanel.AbRepeat) },
+                    )
+                    PlayerHudIconButton(
+                        icon = Icons.Rounded.Bedtime,
+                        contentDescription = liquidText("睡眠定时", "Sleep Timer"),
+                        active = state.sleepTimerMode != SleepTimerMode.Off,
+                        activeTint = Color(0xFF7DD3FC),
+                        buttonSize = quickButtonSize,
+                        onClick = { onOpenPanel(PlayerToolPanel.SleepTimer) },
+                    )
+                }
             }
 
-            // 细竖向分割线
-            Box(
-                modifier = Modifier
-                    .width(0.8.dp)
-                    .fillMaxHeight(0.54f)
-                    .background(Color.White.copy(alpha = 0.16f)),
+            // 第 2 层：通栏进度条与左右时间戳（及 AB/定时状态徽章）
+            PlayerProgressBarSection(
+                state = state,
+                displayPositionMs = displayPositionMs,
+                durationMs = durationMs,
+                sliderFraction = sliderFraction,
+                isGestureSeeking = isGestureSeeking,
+                bufferedFraction = bufferedFraction,
+                abMarkerFractions = abMarkerFractions,
+                interactive = true,
+                onSliderChange = onSliderChange,
+                onSliderChangeFinished = onSliderChangeFinished,
             )
 
-            // 中格：上一集 / 播放暂停 / 下一集
+            Spacer(modifier = Modifier.height(if (isLandscape) 5.dp else 8.dp))
+            LiquidGlassDivider(
+                horizontalPadding = 2.dp,
+                forceDarkGlass = true,
+            )
+            Spacer(modifier = Modifier.height(if (isLandscape) 4.dp else 6.dp))
+
+            // 第 3 层：底端三段主控按钮行（左：锁屏 ｜ 中：上一集/播放暂停/下一集 ｜ 右：画面比例）
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
+                    .fillMaxWidth()
+                    .height(if (isLandscape) 42.dp else 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
+                // 左格：防误触锁屏
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = state.hasPrevious, onClick = onPreviousVideo),
+                        .width(64.dp)
+                        .fillMaxHeight()
+                        .clip(sideButtonShape)
+                        .clickable(onClick = onToggleScreenLock),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = liquidText("上一集", "Previous"),
-                        tint = Color.White.copy(alpha = if (state.hasPrevious) 0.96f else 0.34f),
-                        modifier = Modifier.size(26.dp),
+                        imageVector = Icons.Rounded.LockOpen,
+                        contentDescription = liquidText("锁定屏幕", "Lock Screen"),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
 
+                // 细竖向分割线
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onTogglePlayPause),
-                    contentAlignment = Alignment.Center,
+                        .width(0.8.dp)
+                        .fillMaxHeight(0.54f)
+                        .background(Color.White.copy(alpha = 0.16f)),
+                )
+
+                // 中格：上一集 / 播放暂停 / 下一集
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    if (state.isBuffering) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.4.dp,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    } else {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = state.hasPrevious, onClick = onPreviousVideo),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Icon(
-                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (state.isPlaying) liquidText("暂停", "Pause") else liquidText("播放", "Play"),
-                            tint = Color.White,
-                            modifier = Modifier.size(32.dp),
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = liquidText("上一集", "Previous"),
+                            tint = Color.White.copy(alpha = if (state.hasPrevious) 0.96f else 0.34f),
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onTogglePlayPause),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (state.isBuffering) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.4.dp,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (state.isPlaying) liquidText("暂停", "Pause") else liquidText("播放", "Play"),
+                                tint = Color.White,
+                                modifier = Modifier.size(32.dp),
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = state.hasNext, onClick = onNextVideo),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = liquidText("下一集", "Next"),
+                            tint = Color.White.copy(alpha = if (state.hasNext) 0.96f else 0.34f),
+                            modifier = Modifier.size(26.dp),
                         )
                     }
                 }
 
+                // 细竖向分割线
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = state.hasNext, onClick = onNextVideo),
+                        .width(0.8.dp)
+                        .fillMaxHeight(0.54f)
+                        .background(Color.White.copy(alpha = 0.16f)),
+                )
+
+                // 右格：画面比例、缩放与镜像
+                Box(
+                    modifier = Modifier
+                        .width(64.dp)
+                        .fillMaxHeight()
+                        .clip(sideButtonShape)
+                        .clickable { onOpenPanel(PlayerToolPanel.AspectRatio) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = liquidText("下一集", "Next"),
-                        tint = Color.White.copy(alpha = if (state.hasNext) 0.96f else 0.34f),
-                        modifier = Modifier.size(26.dp),
+                        imageVector = Icons.Rounded.AspectRatio,
+                        contentDescription = liquidText("画面比例与镜像", "Aspect Ratio"),
+                        tint = if (aspectModified) Color(0xFF7DD3FC) else Color.White,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
-            }
-
-            // 细竖向分割线
-            Box(
-                modifier = Modifier
-                    .width(0.8.dp)
-                    .fillMaxHeight(0.54f)
-                    .background(Color.White.copy(alpha = 0.16f)),
-            )
-
-            // 右格：画面比例、缩放与镜像
-            Box(
-                modifier = Modifier
-                    .width(64.dp)
-                    .fillMaxHeight()
-                    .clickable { onOpenPanel(PlayerToolPanel.AspectRatio) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AspectRatio,
-                    contentDescription = liquidText("画面比例与镜像", "Aspect Ratio"),
-                    tint = if (aspectModified) Color(0xFF7DD3FC) else Color.White,
-                    modifier = Modifier.size(22.dp),
-                )
             }
         }
     }
@@ -1098,12 +1362,13 @@ private fun PlayerHudIconButton(
     onClick: () -> Unit,
     active: Boolean = false,
     activeTint: Color = Color(0xFF7DD3FC),
+    buttonSize: Dp = 40.dp,
 ) {
     val bgColor = if (active) Color.White.copy(alpha = 0.18f) else Color.Transparent
     val tintColor = if (active) activeTint else Color.White.copy(alpha = 0.94f)
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(buttonSize)
             .clip(CircleShape)
             .background(bgColor)
             .clickable(onClick = onClick),
@@ -1127,12 +1392,13 @@ private fun PlayerHudTextActionButton(
     onClick: () -> Unit,
     active: Boolean = false,
     activeTint: Color = Color(0xFF7DD3FC),
+    buttonHeight: Dp = 40.dp,
 ) {
     val bgColor = if (active) Color.White.copy(alpha = 0.18f) else Color.Transparent
     val contentColor = if (active) activeTint else Color.White.copy(alpha = 0.94f)
     Box(
         modifier = Modifier
-            .height(40.dp)
+            .height(buttonHeight)
             .clip(ContinuousCapsuleShape)
             .background(bgColor)
             .clickable(onClick = onClick)
@@ -1158,19 +1424,27 @@ private fun formatCompactSpeed(speed: Float): String {
     }
 }
 
+private val PlayerHintGlassSpec = LiquidGlassSpecs.PlayerHud.copy(
+    shadowRadius = 0.dp,
+    shadowAlpha = 0f,
+)
+
 @Composable
 private fun PlayerGestureHintCapsule(
     hint: PlayerGestureHintUi,
     backdrop: Backdrop,
+    alphaProvider: () -> Float = { 1f },
 ) {
     Row(
         modifier = Modifier
             .liquidGlass(
                 shape = ContinuousCapsuleShape,
                 backdrop = backdrop,
-                spec = LiquidGlassSpecs.PlayerHud,
+                spec = PlayerHintGlassSpec,
                 forceDarkGlass = true,
+                layerBlock = { alpha = alphaProvider() },
             )
+            .clip(ContinuousCapsuleShape)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1186,13 +1460,20 @@ private fun PlayerGestureHintCapsule(
                 LiquidGlassProgressBar(
                     progress = hint.percent / 100f,
                     fillColor = Color.White,
-                    modifier = Modifier.width(108.dp),
+                    modifier = Modifier.width(96.dp),
                 )
                 Text(
                     text = "${hint.percent}%",
                     color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.widthIn(min = 38.dp),
                 )
             }
 
@@ -1206,41 +1487,133 @@ private fun PlayerGestureHintCapsule(
                 LiquidGlassProgressBar(
                     progress = hint.percent / 100f,
                     fillColor = Color.White,
-                    modifier = Modifier.width(108.dp),
+                    modifier = Modifier.width(96.dp),
                 )
                 Text(
                     text = "${hint.percent}%",
                     color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.widthIn(min = 38.dp),
                 )
             }
 
             is PlayerGestureHintUi.SeekDelta -> {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // 使用等宽数字（tnum）与按片长锁定的最小宽度，避免拖动进度时字符宽窄变化导致胶囊不断伸缩抖动
+                val minContentWidth = if (hint.durationMs >= 3_600_000L) 156.dp else 136.dp
+                Column(
+                    modifier = Modifier.widthIn(min = minContentWidth),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Text(
                         text = formatDeltaMs(hint.deltaMs),
                         color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
+                        style = TextStyle(
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     Text(
                         text = "${formatDurationMs(hint.targetPositionMs)} / ${formatDurationMs(hint.durationMs)}",
                         color = Color.White.copy(alpha = 0.80f),
-                        fontSize = 12.sp,
+                        style = TextStyle(
+                            fontSize = 12.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
 
             is PlayerGestureHintUi.Speed2x -> {
+                val speedText = String.format(Locale.US, "%.1fx", hint.speed)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (hint.isLockReady) Icons.Rounded.Lock else Icons.Rounded.FastForward,
+                            contentDescription = null,
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier.size(if (hint.isLockReady) 18.dp else 20.dp),
+                        )
+                        Text(
+                            text = if (hint.isLockReady) {
+                                liquidText("松手锁定 $speedText", "Release to lock $speedText")
+                            } else {
+                                liquidText("$speedText 快进中", "$speedText Speed")
+                            },
+                            color = if (hint.isLockReady) Color(0xFFFDE68A) else Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (!hint.isLockReady) {
+                            Icon(
+                                imageVector = Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.65f + 0.35f * hint.dragProgress.coerceIn(0f, 1f)),
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Text(
+                            text = if (hint.isLockReady) {
+                                liquidText("上滑取消锁定", "Swipe up to cancel")
+                            } else {
+                                liquidText("下滑锁定倍速", "Swipe down to lock")
+                            },
+                            color = Color.White.copy(
+                                alpha = if (hint.isLockReady) 0.80f else (0.70f + 0.28f * hint.dragProgress.coerceIn(0f, 1f)),
+                            ),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            is PlayerGestureHintUi.SpeedLocked -> {
+                val speedText = String.format(Locale.US, "%.1fx", hint.speed)
                 Icon(
-                    imageVector = Icons.Rounded.FastForward,
+                    imageVector = Icons.Rounded.Lock,
                     contentDescription = null,
                     tint = Color(0xFFFBBF24),
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = String.format(Locale.US, "%.1fx 快进中", hint.speed),
+                    text = liquidText("已锁定 $speedText 倍速", "Locked at $speedText"),
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            is PlayerGestureHintUi.SpeedUnlocked -> {
+                val restoredText = formatCompactSpeed(hint.restoredSpeed)
+                Icon(
+                    imageVector = Icons.Rounded.LockOpen,
+                    contentDescription = null,
+                    tint = Color(0xFF7DD3FC),
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = liquidText("已解除锁定 · 恢复 $restoredText", "Unlocked · $restoredText"),
                     color = Color.White,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1272,8 +1645,15 @@ private fun PlayerGestureHintCapsule(
                 Text(
                     text = "${(hint.scale * 100).roundToInt()}%",
                     color = Color.White,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.widthIn(min = 48.dp),
                 )
             }
 
@@ -1288,6 +1668,61 @@ private fun PlayerGestureHintCapsule(
 
             PlayerGestureHintUi.None -> Unit
         }
+    }
+}
+
+/**
+ * 长按锁定 2x 倍速后的顶部快捷解锁胶囊（仅随控制浮层显示，避免常驻遮挡画面）。
+ */
+@Composable
+private fun LockedSpeedBannerCapsule(
+    lockedSpeed: Float,
+    restoreSpeed: Float,
+    backdrop: Backdrop,
+    alphaProvider: () -> Float = { 1f },
+    onUnlockClick: () -> Unit,
+) {
+    val lockedLabel = String.format(Locale.US, "%.1fx", lockedSpeed)
+    val restoreLabel = formatCompactSpeed(restoreSpeed)
+    Row(
+        modifier = Modifier
+            .liquidGlass(
+                shape = ContinuousCapsuleShape,
+                backdrop = backdrop,
+                spec = PlayerHintGlassSpec,
+                forceDarkGlass = true,
+                layerBlock = { alpha = alphaProvider() },
+            )
+            .clip(ContinuousCapsuleShape)
+            .clickable(onClick = onUnlockClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = Color(0xFFFBBF24),
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = liquidText("已锁定 $lockedLabel", "Locked $lockedLabel"),
+            color = Color.White,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(12.dp)
+                .background(Color.White.copy(alpha = 0.28f)),
+        )
+        Text(
+            text = liquidText("恢复 $restoreLabel", "Reset $restoreLabel"),
+            color = Color(0xFF7DD3FC),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
@@ -1531,11 +1966,17 @@ private fun PlayerToolPanelContent(
                     )
                 } else {
                     state.audioTracks.forEach { track ->
+                        val rowShape = ContinuousRoundedCornerShape(12.dp)
+                        val interactionSource = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(ContinuousRoundedCornerShape(12.dp))
-                                .clickable { callbacks.onSelectAudioTrack(track.id) }
+                                .clip(rowShape)
+                                .liquidPressHighlight(interactionSource, rowShape, forceDarkGlass = true)
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null,
+                                ) { callbacks.onSelectAudioTrack(track.id) }
                                 .padding(horizontal = 8.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1573,11 +2014,17 @@ private fun PlayerToolPanelContent(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 state.subtitleTracks.forEach { track ->
+                    val rowShape = ContinuousRoundedCornerShape(12.dp)
+                    val interactionSource = remember { MutableInteractionSource() }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(ContinuousRoundedCornerShape(12.dp))
-                            .clickable { callbacks.onSelectSubtitleTrack(track.id) }
+                            .clip(rowShape)
+                            .liquidPressHighlight(interactionSource, rowShape, forceDarkGlass = true)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                            ) { callbacks.onSelectSubtitleTrack(track.id) }
                             .padding(horizontal = 8.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

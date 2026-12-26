@@ -2,12 +2,16 @@ package com.github.wangbo96.liquidplayer
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.WindowManager
@@ -26,18 +30,24 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.github.wangbo96.liquidplayer.data.db.VaultVideoEntity
 import com.github.wangbo96.liquidplayer.data.media.MediaFileOperationResult
 import com.github.wangbo96.liquidplayer.data.media.VideoItem
 import com.github.wangbo96.liquidplayer.data.media.VideoLibraryRepository
+import com.github.wangbo96.liquidplayer.data.media.VideoMediaInspector
 import com.github.wangbo96.liquidplayer.data.prefs.PlayerPreferences
 import com.github.wangbo96.liquidplayer.design.components.LiquidAlertResult
 import com.github.wangbo96.liquidplayer.design.components.LiquidModalHostState
@@ -46,11 +56,11 @@ import com.github.wangbo96.liquidplayer.design.components.LiquidToastDuration
 import com.github.wangbo96.liquidplayer.design.components.rememberLiquidModalHostState
 import com.github.wangbo96.liquidplayer.design.components.rememberLiquidToastHostState
 import com.github.wangbo96.liquidplayer.design.model.formatFileSize
-import com.github.wangbo96.liquidplayer.design.model.FolderViewMode
 import com.github.wangbo96.liquidplayer.design.model.MainTab
 import com.github.wangbo96.liquidplayer.design.model.VaultVideoUi
 import com.github.wangbo96.liquidplayer.design.model.VideoItemUi
 import com.github.wangbo96.liquidplayer.design.model.VideoSectionTab
+import com.github.wangbo96.liquidplayer.design.screen.CoverPickerOverlay
 import com.github.wangbo96.liquidplayer.design.screen.DlnaCastCallbacks
 import com.github.wangbo96.liquidplayer.design.screen.DlnaCastSheet
 import com.github.wangbo96.liquidplayer.design.screen.MainShellScreen
@@ -69,20 +79,18 @@ import com.github.wangbo96.liquidplayer.ui.PlayerLaunchContract
 import com.github.wangbo96.liquidplayer.ui.toAppSettingsUi
 import com.github.wangbo96.liquidplayer.ui.toDataDarkMode
 import com.github.wangbo96.liquidplayer.ui.toDataDecoderPreference
-import com.github.wangbo96.liquidplayer.ui.toDataFolderMode
+import com.github.wangbo96.liquidplayer.ui.toDataDefaultVideoSection
 import com.github.wangbo96.liquidplayer.ui.toDataGlassTier
 import com.github.wangbo96.liquidplayer.ui.toDataResumePolicy
-import com.github.wangbo96.liquidplayer.ui.toDataScreenshotFormat
-import com.github.wangbo96.liquidplayer.ui.toDataScreenshotNaming
 import com.github.wangbo96.liquidplayer.ui.toDataSortBy
 import com.github.wangbo96.liquidplayer.ui.toDataSortOrder
+import com.github.wangbo96.liquidplayer.ui.toDataVerticalSwipeAction
 import com.github.wangbo96.liquidplayer.ui.toDataViewMode
 import com.github.wangbo96.liquidplayer.ui.toPlaybackQueueItem
 import com.github.wangbo96.liquidplayer.ui.toUiDarkMode
 import com.github.wangbo96.liquidplayer.ui.toUiDecoderMode
 import com.github.wangbo96.liquidplayer.ui.toUiDlnaCastState
 import com.github.wangbo96.liquidplayer.ui.toUiFolderItem
-import com.github.wangbo96.liquidplayer.ui.toUiFolderMode
 import com.github.wangbo96.liquidplayer.ui.toUiGlassTier
 import com.github.wangbo96.liquidplayer.ui.toUiPlaylist
 import com.github.wangbo96.liquidplayer.ui.toUiRecentPlay
@@ -91,6 +99,7 @@ import com.github.wangbo96.liquidplayer.ui.toUiSortField
 import com.github.wangbo96.liquidplayer.ui.toUiVaultFolder
 import com.github.wangbo96.liquidplayer.ui.toUiVaultVideo
 import com.github.wangbo96.liquidplayer.ui.toUiVideoItem
+import com.github.wangbo96.liquidplayer.ui.toUiVideoSection
 import com.github.wangbo96.liquidplayer.ui.toUiViewMode
 import com.github.wangbo96.liquidplayer.update.AppUpdateInfo
 import com.github.wangbo96.liquidplayer.update.AppUpdater
@@ -122,10 +131,22 @@ class MainActivity : FragmentActivity() {
 
     private val hasStoragePermissionState = mutableStateOf(false)
     private val isPartialPermissionState = mutableStateOf(false)
+    private val hasAllFilesAccessState = mutableStateOf(false)
     private val isScanningState = mutableStateOf(false)
     private val isCheckingUpdateState = mutableStateOf(false)
     private var hasAutoCheckedUpdateThisSession = false
     private var pendingInstallApkFile: File? = null
+
+    // 主库与私密保险箱导航状态提升至 Activity 级保存，避免播放页返回时因重建丢失当前页面与目录
+    private val isSearchActiveState = mutableStateOf(false)
+    private val searchQueryFlow = MutableStateFlow("")
+    private val currentFolderPathState = mutableStateOf<String?>(null)
+    private val selectedPlaylistIdState = mutableStateOf<Long?>(null)
+    private val isVaultVisibleState = mutableStateOf(false)
+    private val vaultModeState = mutableStateOf(VaultScreenMode.VerifyPin)
+    private val currentVaultFolderIdState = mutableStateOf<String?>(null)
+    private val pendingVaultImportFolderIdState = mutableStateOf<String?>(null)
+    private val pendingVaultImportUrisState = mutableStateOf<List<Uri>>(emptyList())
 
     private val unknownSourcesSettingsLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -147,7 +168,6 @@ class MainActivity : FragmentActivity() {
     private var pendingRenameRequest: Pair<VideoItem, String>? = null
     private var pendingResultToastMessage: String? = null
     private var onToastRequested: ((String) -> Unit)? = null
-    private var onVaultImportRequested: ((List<Uri>) -> Unit)? = null
 
     private val videoPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -167,26 +187,11 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* 通知权限由系统媒体通知按需使用，拒绝时仍可后台播音 */ }
 
-    private val wallpaperPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@registerForActivityResult
-        lifecycleScope.launch {
-            val savedPath = copyWallpaperToSandbox(uri)
-            if (savedPath != null) {
-                container.preferencesRepository.setCustomWallpaperUri(savedPath)
-                onToastRequested?.invoke("已更新自定义液态玻璃壁纸")
-            } else {
-                onToastRequested?.invoke("读取所选壁纸失败")
-            }
-        }
-    }
-
     private val vaultVideoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            onVaultImportRequested?.invoke(uris)
+            pendingVaultImportUrisState.value = uris
         }
     }
 
@@ -230,11 +235,66 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         container = LiquidApplication.containerOf(this)
+        restoreNavigationState(savedInstanceState)
+        if (isVaultVisibleState.value) {
+            // 隐私红线：重建恢复保险箱时在首帧渲染前同步挂载 FLAG_SECURE，消除过渡空窗
+            applyWindowSecureFlag(true)
+        }
         updatePermissionFlags()
 
         setContent {
             LiquidMainRoot()
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_IS_SEARCH_ACTIVE, isSearchActiveState.value)
+        outState.putString(STATE_SEARCH_QUERY, searchQueryFlow.value)
+        outState.putString(STATE_CURRENT_FOLDER_PATH, currentFolderPathState.value)
+        selectedPlaylistIdState.value?.let { outState.putLong(STATE_SELECTED_PLAYLIST_ID, it) }
+        outState.putBoolean(STATE_IS_VAULT_VISIBLE, isVaultVisibleState.value)
+        outState.putString(STATE_VAULT_MODE, vaultModeState.value.name)
+        outState.putString(STATE_CURRENT_VAULT_FOLDER_ID, currentVaultFolderIdState.value)
+        outState.putString(STATE_PENDING_VAULT_IMPORT_FOLDER_ID, pendingVaultImportFolderIdState.value)
+    }
+
+    private fun restoreNavigationState(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) {
+            container.setVaultSessionUnlocked(false)
+            return
+        }
+        isSearchActiveState.value = savedInstanceState.getBoolean(STATE_IS_SEARCH_ACTIVE, false)
+        searchQueryFlow.value = savedInstanceState.getString(STATE_SEARCH_QUERY).orEmpty()
+        currentFolderPathState.value = savedInstanceState.getString(STATE_CURRENT_FOLDER_PATH)
+        selectedPlaylistIdState.value = if (savedInstanceState.containsKey(STATE_SELECTED_PLAYLIST_ID)) {
+            savedInstanceState.getLong(STATE_SELECTED_PLAYLIST_ID)
+        } else {
+            null
+        }
+
+        val restoredVaultVisible = savedInstanceState.getBoolean(STATE_IS_VAULT_VISIBLE, false)
+        if (!restoredVaultVisible) {
+            isVaultVisibleState.value = false
+            currentVaultFolderIdState.value = null
+            pendingVaultImportFolderIdState.value = null
+            container.setVaultSessionUnlocked(false)
+            return
+        }
+
+        val savedMode = savedInstanceState.getString(STATE_VAULT_MODE)?.let { raw ->
+            runCatching { VaultScreenMode.valueOf(raw) }.getOrNull()
+        }
+        val resolvedMode = resolveRestoredVaultMode(
+            savedMode = savedMode,
+            isPinSet = container.vaultAuthManager.isPinSet(),
+            isSessionUnlockedInProcess = container.isVaultSessionUnlocked,
+        )
+        isVaultVisibleState.value = true
+        vaultModeState.value = resolvedMode
+        currentVaultFolderIdState.value = savedInstanceState.getString(STATE_CURRENT_VAULT_FOLDER_ID)
+        pendingVaultImportFolderIdState.value = savedInstanceState.getString(STATE_PENDING_VAULT_IMPORT_FOLDER_ID)
+        container.setVaultSessionUnlocked(resolvedMode == VaultScreenMode.Unlocked)
     }
 
     override fun onResume() {
@@ -250,15 +310,6 @@ class MainActivity : FragmentActivity() {
     @Composable
     private fun LiquidMainRoot() {
         val coroutineScope = rememberCoroutineScope()
-        val prefs by container.preferencesRepository.preferencesFlow.collectAsState(
-            initial = PlayerPreferences()
-        )
-
-        // 启动或变更时保持 DataStore 与 VaultAuthManager 生物识别开关一致
-        LaunchedEffect(prefs.vaultBiometricEnabled) {
-            container.syncBiometricFlagToVaultAuth(prefs.vaultBiometricEnabled)
-        }
-
         val modalHostState = rememberLiquidModalHostState()
         val toastHostState = rememberLiquidToastHostState()
 
@@ -271,14 +322,26 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        val searchQueryFlow = remember { MutableStateFlow("") }
-        val searchQuery by searchQueryFlow.collectAsState()
-        var isSearchActive by remember { mutableStateOf(false) }
+        // 等待 DataStore 首帧偏好加载完成后再初始化主界面，避免默认模块与深浅色短暂错位闪烁
+        val loadedPrefs by container.preferencesRepository.preferencesFlow.collectAsState(
+            initial = null as PlayerPreferences?
+        )
+        val prefs = loadedPrefs ?: return
 
-        var currentTab by remember { mutableStateOf(MainTab.Video) }
-        var sectionTab by remember { mutableStateOf(VideoSectionTab.AllVideos) }
-        var currentFolderPath by remember { mutableStateOf<String?>(null) }
-        var selectedPlaylistId by remember { mutableStateOf<Long?>(null) }
+        // 启动或变更时保持 DataStore 与 VaultAuthManager 生物识别开关一致
+        LaunchedEffect(prefs.vaultBiometricEnabled) {
+            container.syncBiometricFlagToVaultAuth(prefs.vaultBiometricEnabled)
+        }
+
+        val searchQuery by searchQueryFlow.collectAsState()
+        var isSearchActive by isSearchActiveState
+
+        var currentTab by rememberSaveable { mutableStateOf(MainTab.Video) }
+        var sectionTab by rememberSaveable {
+            mutableStateOf(prefs.defaultVideoSection.toUiVideoSection())
+        }
+        var currentFolderPath by currentFolderPathState
+        var selectedPlaylistId by selectedPlaylistIdState
 
         // 订阅视频库、播放历史、片单、保险箱、后台伴音与 DLNA 状态
         val allVideoItems by remember {
@@ -309,27 +372,118 @@ class MainActivity : FragmentActivity() {
             container.database.vaultVideoDao().observeAll()
         }.collectAsState(initial = emptyList())
 
-        val vaultFolderEntities by remember {
+        val loadedVaultFolders by remember {
             container.database.vaultFolderDao().observeAll()
-        }.collectAsState(initial = emptyList())
+        }.collectAsState(initial = null)
+        val vaultFoldersLoaded = loadedVaultFolders != null
+        val vaultFolderEntities = loadedVaultFolders.orEmpty()
 
         val backgroundPlayback by container.playerSessionStore.backgroundState.collectAsState()
         val dlnaSession by container.dlnaCastManager.sessionState.collectAsState()
 
-        // 私密视频保险箱页面状态
-        var isVaultVisible by remember { mutableStateOf(false) }
-        var vaultMode by remember { mutableStateOf(VaultScreenMode.VerifyPin) }
+        // 私密视频保险箱页面状态（可见性、鉴权模式与所在目录由 Activity 持久化保存）
+        var isVaultVisible by isVaultVisibleState
+        var vaultMode by vaultModeState
         var vaultErrorMessage by remember { mutableStateOf<String?>(null) }
         var isVaultBusy by remember { mutableStateOf(false) }
         var isVaultPinChecking by remember { mutableStateOf(false) }
         var vaultBusyMessage by remember { mutableStateOf<String?>(null) }
         var hasVaultPin by remember { mutableStateOf(container.vaultAuthManager.isPinSet()) }
         var pendingMoveToVaultAfterPin by remember { mutableStateOf<VideoItem?>(null) }
-        var currentVaultFolderId by remember { mutableStateOf<String?>(null) }
-        var pendingVaultImportFolderId by remember { mutableStateOf<String?>(null) }
+        var currentVaultFolderId by currentVaultFolderIdState
+        var pendingVaultImportFolderId by pendingVaultImportFolderIdState
 
-        // 首页 DLNA 投屏抽屉状态
+        // 首页 DLNA 投屏抽屉、手动调整封面弹窗与多选模式状态
         var dlnaTargetVideo by remember { mutableStateOf<VideoItem?>(null) }
+        var isVideoSelectionMode by remember { mutableStateOf(false) }
+
+        var coverPickerTarget by remember { mutableStateOf<CoverPickerTarget?>(null) }
+        var coverPickerDurationMs by remember { mutableLongStateOf(0L) }
+        var coverPickerInitialPosMs by remember { mutableLongStateOf(0L) }
+        var coverPickerPreviewBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+        var coverPickerIsLoading by remember { mutableStateOf(false) }
+        var coverPickerIsSaving by remember { mutableStateOf(false) }
+        var coverPickerError by remember { mutableStateOf<String?>(null) }
+        var coverPickerPreviewJob by remember { mutableStateOf<Job?>(null) }
+        var coverPickerRequestSeq by remember { mutableLongStateOf(0L) }
+
+        fun openCoverPicker(target: CoverPickerTarget) {
+            coverPickerPreviewJob?.cancel()
+            coverPickerPreviewJob = null
+            coverPickerRequestSeq += 1L
+            coverPickerTarget = target
+            val knownDur = when (target) {
+                is CoverPickerTarget.Library -> target.video.durationMs
+                is CoverPickerTarget.Vault -> target.entity.durationMs
+            }
+            coverPickerDurationMs = knownDur
+            coverPickerInitialPosMs = if (knownDur > 0L) {
+                VideoMediaInspector.computePreviewFramePositionsMs(knownDur).firstOrNull() ?: 0L
+            } else {
+                0L
+            }
+            coverPickerPreviewBitmap = null
+            coverPickerIsLoading = false
+            coverPickerIsSaving = false
+            coverPickerError = null
+        }
+
+        fun closeCoverPicker() {
+            coverPickerPreviewJob?.cancel()
+            coverPickerPreviewJob = null
+            coverPickerRequestSeq += 1L
+            coverPickerTarget = null
+            coverPickerInitialPosMs = 0L
+            coverPickerPreviewBitmap = null
+            coverPickerIsLoading = false
+            coverPickerIsSaving = false
+            coverPickerError = null
+        }
+
+        fun requestCoverPreviewFrame(target: CoverPickerTarget, positionMs: Long) {
+            coverPickerPreviewJob?.cancel()
+            val seq = coverPickerRequestSeq + 1L
+            coverPickerRequestSeq = seq
+            coverPickerIsLoading = true
+            coverPickerError = null
+            coverPickerPreviewJob = coroutineScope.launch {
+                val frame = try {
+                    when (target) {
+                        is CoverPickerTarget.Library -> container.videoLibraryRepository.previewCoverFrame(
+                            video = target.video,
+                            positionMs = positionMs,
+                        )
+                        is CoverPickerTarget.Vault -> container.vaultCryptoStorage.previewVaultCoverFrame(
+                            entry = target.entity,
+                            positionMs = positionMs,
+                        )
+                    }
+                } catch (_: CancellationException) {
+                    return@launch
+                } catch (_: Throwable) {
+                    null
+                }
+                if (seq != coverPickerRequestSeq || coverPickerTarget != target) {
+                    return@launch
+                }
+                coverPickerIsLoading = false
+                if (frame != null && frame.durationMs > 0L && coverPickerDurationMs <= 0L) {
+                    coverPickerDurationMs = frame.durationMs
+                    if (positionMs < 0L) {
+                        coverPickerInitialPosMs = VideoMediaInspector
+                            .computePreviewFramePositionsMs(frame.durationMs)
+                            .firstOrNull() ?: 0L
+                    }
+                }
+                val bmp = frame?.bitmap
+                if (bmp != null) {
+                    coverPickerPreviewBitmap = bmp.asImageBitmap()
+                    coverPickerError = null
+                } else {
+                    coverPickerError = "无法解码该时间点画面，请尝试拖动到其他位置"
+                }
+            }
+        }
 
         // 隐私红线：私密保险箱处于任何阶段（设 PIN / 解锁 / 列表 / 改 PIN）均强制开启 FLAG_SECURE
         DisposableEffect(isVaultVisible) {
@@ -341,53 +495,211 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        // 将本地视频加密移入保险箱的统一执行逻辑
-        fun executeMoveVideoToVault(item: VideoItem) {
+        // 参照 Arc Player LHf0：每次进入/解锁私密文件夹时扫描 .LiquidPlayer/.privateFolder/ 补录未登记视频，
+        // 并在后台异步补抽移入阶段延后的缩略图与缺失元数据
+        LaunchedEffect(isVaultVisible, vaultMode) {
+            if (isVaultVisible && vaultMode == VaultScreenMode.Unlocked) {
+                val recovered = runCatching {
+                    container.vaultCryptoStorage.reconcileOrphanPrivateFiles()
+                }.getOrDefault(0)
+                if (recovered > 0) {
+                    toastHostState.enqueue("已自动找回 $recovered 个未登记的隐藏视频")
+                }
+                lifecycleScope.launch(Dispatchers.IO) {
+                    runCatching { container.vaultCryptoStorage.backfillMissingThumbnails() }
+                }
+            }
+        }
+
+        // 将单个或多个本地视频移入私密保险箱隐藏保存的统一执行逻辑（参照 Arc Player 直接 renameTo 瞬移，不阻塞在抽帧上）
+        fun executeMoveVideosToVault(
+            items: List<VideoItem>,
+            targetFolderName: String? = null,
+        ) {
+            if (items.isEmpty()) return
             coroutineScope.launch {
-                isVaultBusy = true
-                vaultBusyMessage = "正在流式加密移入保险箱…"
-                try {
-                    val result = container.vaultCryptoStorage.importVideoToVault(
-                        contentUri = Uri.parse(item.contentUri),
-                        displayName = item.displayName,
-                        originalRelativePath = item.relativePath,
-                        durationMs = item.durationMs,
-                        originalFilePath = item.filePath,
-                        mimeType = item.mimeType,
-                        width = item.width,
-                        height = item.height,
-                    )
-                    when {
-                        result.sourceDeleted -> {
-                            container.videoLibraryRepository.purgeDeletedMediaCache(listOf(item.mediaKey))
-                            triggerLibraryRefresh(silent = true)
-                            toastHostState.enqueue("已加密移入私密保险箱")
+                val userCancelled = AtomicBoolean(false)
+                var moveJob: Job? = null
+                val importedEntities = mutableListOf<VaultVideoEntity>()
+                val movedOriginalPaths = mutableListOf<String>()
+                val movedKeysToPurge = mutableListOf<String>()
+                var completedCount = 0
+                val pendingDeleteUris = mutableListOf<Uri>()
+                val pendingDeleteKeys = mutableListOf<String>()
+                val recoverableSenders = mutableListOf<android.content.IntentSender>()
+                val recoverableKeys = mutableListOf<String>()
+                var failedCount = 0
+                var lastErrorMessage: String? = null
+
+                // 整文件夹移入时自动复用或创建同名虚拟文件夹，保持隐藏视频分组清晰
+                val cleanFolderName = targetFolderName?.trim()?.takeIf { it.isNotEmpty() }
+                val resolvedTargetFolderId = if (cleanFolderName != null) {
+                    runCatching {
+                        val existing = vaultFolderEntities.firstOrNull {
+                            it.parentFolderId == null && it.name.equals(cleanFolderName, ignoreCase = true)
                         }
-                        result.pendingDeleteUri != null -> {
-                            val sender = container.vaultCryptoStorage.createDeleteRequestIntentSender(
-                                listOf(result.pendingDeleteUri)
-                            )
-                            if (sender != null) {
-                                pendingDeleteMediaKeys = listOf(item.mediaKey)
-                                pendingResultToastMessage = "已加密移入保险箱并移除公开原文件"
-                                scopedStorageSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                            } else {
-                                toastHostState.enqueue("已加密存入保险箱，请手动清理原公开文件")
-                            }
-                        }
-                        result.recoverableIntentSender != null -> {
-                            pendingDeleteMediaKeys = listOf(item.mediaKey)
-                            pendingResultToastMessage = "已加密移入保险箱并移除公开原文件"
-                            scopedStorageSenderLauncher.launch(
-                                IntentSenderRequest.Builder(result.recoverableIntentSender).build()
-                            )
-                        }
-                        else -> {
-                            toastHostState.enqueue("已加密存入私密保险箱")
+                        existing?.folderId ?: container.vaultCryptoStorage.createFolder(
+                            name = cleanFolderName,
+                            parentFolderId = null,
+                        ).folderId
+                    }.getOrNull()
+                } else {
+                    null
+                }
+
+                suspend fun flushMoveSideEffects() {
+                    if (importedEntities.isNotEmpty()) {
+                        container.vaultCryptoStorage.persistImportedEntities(importedEntities)
+                        val importedIds = importedEntities.map { it.vaultId }
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            runCatching { container.vaultCryptoStorage.backfillMissingThumbnails(importedIds) }
                         }
                     }
-                } catch (error: Exception) {
-                    toastHostState.enqueue("移入保险箱失败：${error.message ?: "未知错误"}")
+                    if (movedOriginalPaths.isNotEmpty()) {
+                        container.vaultCryptoStorage.notifyMediaScannerPaths(movedOriginalPaths)
+                    }
+                    if (movedKeysToPurge.isNotEmpty()) {
+                        container.videoLibraryRepository.purgeDeletedMediaCache(movedKeysToPurge)
+                        triggerLibraryRefresh(silent = true)
+                    }
+                }
+
+                suspend fun runBatchMove(updateProgress: (LiquidProgressState) -> Unit) {
+                    items.forEachIndexed { index, item ->
+                        if (userCancelled.get()) return@forEachIndexed
+                        if (items.size > 1) {
+                            updateProgress(
+                                LiquidProgressState(
+                                    title = "正在移入私密保险箱",
+                                    message = "正在处理 ${index + 1} / ${items.size}：${item.displayName}",
+                                    progress = index.toFloat() / items.size.toFloat(),
+                                    cancellable = true,
+                                    cancelLabel = "停止",
+                                )
+                            )
+                        }
+                        try {
+                            val result = container.vaultCryptoStorage.importVideoToVault(
+                                contentUri = Uri.parse(item.contentUri),
+                                displayName = item.displayName,
+                                originalRelativePath = item.relativePath,
+                                durationMs = item.durationMs,
+                                originalFilePath = item.filePath,
+                                mimeType = item.mimeType,
+                                width = item.width,
+                                height = item.height,
+                                targetFolderId = resolvedTargetFolderId,
+                                existingCoverPath = item.customCoverPath,
+                                deferThumbnail = true,
+                                persistToDb = false,
+                                notifyScanner = false,
+                            )
+                            importedEntities.add(result.entity)
+                            if (result.sourceDeleted && item.filePath.isNotBlank()) {
+                                movedOriginalPaths.add(item.filePath)
+                            }
+                            when {
+                                result.sourceDeleted -> {
+                                    movedKeysToPurge.add(item.mediaKey)
+                                    completedCount++
+                                }
+                                result.pendingDeleteUri != null -> {
+                                    pendingDeleteUris.add(result.pendingDeleteUri)
+                                    pendingDeleteKeys.add(item.mediaKey)
+                                }
+                                result.recoverableIntentSender != null -> {
+                                    recoverableSenders.add(result.recoverableIntentSender)
+                                    recoverableKeys.add(item.mediaKey)
+                                }
+                                else -> completedCount++
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            failedCount++
+                            lastErrorMessage = error.message
+                        }
+                    }
+                }
+
+                isVaultBusy = true
+                vaultBusyMessage = if (items.size == 1) {
+                    "正在移入私密保险箱…"
+                } else {
+                    "正在移入 ${items.size} 个视频…"
+                }
+                try {
+                    if (items.size > 1) {
+                        modalHostState.withProgress(
+                            initialState = LiquidProgressState(
+                                title = "正在移入私密保险箱",
+                                message = "正在准备 ${items.size} 个视频…",
+                                progress = 0f,
+                                cancellable = true,
+                                cancelLabel = "停止",
+                            ),
+                            onCancel = {
+                                userCancelled.set(true)
+                                moveJob?.cancel()
+                            },
+                        ) { updateProgress ->
+                            moveJob = coroutineScope.launch {
+                                runBatchMove(updateProgress)
+                            }
+                            moveJob?.join()
+                        }
+                    } else {
+                        runBatchMove {}
+                    }
+
+                    flushMoveSideEffects()
+
+                    when {
+                        pendingDeleteUris.isNotEmpty() -> {
+                            val sender = container.vaultCryptoStorage.createDeleteRequestIntentSender(
+                                pendingDeleteUris
+                            )
+                            if (sender != null) {
+                                pendingDeleteMediaKeys = pendingDeleteKeys
+                                val totalCount = completedCount + pendingDeleteKeys.size
+                                pendingResultToastMessage = if (totalCount == 1) {
+                                    "已移入保险箱并移除公开原文件"
+                                } else {
+                                    "已移入 $totalCount 个视频并移除原文件"
+                                }
+                                scopedStorageSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                            } else {
+                                toastHostState.enqueue("已移入保险箱，请手动清理原公开文件")
+                            }
+                        }
+                        recoverableSenders.isNotEmpty() -> {
+                            pendingDeleteMediaKeys = recoverableKeys
+                            pendingResultToastMessage = "已移入保险箱并移除公开原文件"
+                            scopedStorageSenderLauncher.launch(
+                                IntentSenderRequest.Builder(recoverableSenders.first()).build()
+                            )
+                        }
+                        failedCount > 0 && completedCount == 0 -> {
+                            toastHostState.enqueue("移入保险箱失败：${lastErrorMessage ?: "未知错误"}")
+                        }
+                        failedCount > 0 -> {
+                            toastHostState.enqueue("已移入 $completedCount 个视频，失败 $failedCount 个")
+                        }
+                        userCancelled.get() -> {
+                            toastHostState.enqueue("已停止移入，已完成 $completedCount 个视频")
+                        }
+                        completedCount == 1 && items.size == 1 -> {
+                            toastHostState.enqueue("已移入私密保险箱")
+                        }
+                        completedCount > 0 -> {
+                            toastHostState.enqueue("已移入 $completedCount 个视频至私密保险箱")
+                        }
+                    }
+                } catch (_: CancellationException) {
+                    flushMoveSideEffects()
+                    if (completedCount > 0) {
+                        toastHostState.enqueue("已停止移入，已完成 $completedCount 个视频")
+                    }
                 } finally {
                     isVaultBusy = false
                     vaultBusyMessage = null
@@ -395,55 +707,92 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        // 绑定从系统文件选择器批量导入视频至保险箱的回调（自动导入用户点击 + 所在的当前保险箱文件夹）
-        DisposableEffect(Unit) {
-            onVaultImportRequested = { uris ->
-                val targetFolderId = pendingVaultImportFolderId
-                pendingVaultImportFolderId = null
+        fun executeMoveVideoToVault(item: VideoItem) {
+            executeMoveVideosToVault(listOf(item))
+        }
+
+        // 批量移入前统一检查 Android 11+ 所有文件访问权限，避免逐个重复弹窗
+        fun requestMoveVideosToVaultWithPermissionCheck(
+            items: List<VideoItem>,
+            targetFolderName: String? = null,
+        ) {
+            if (items.isEmpty()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasAllFilesAccessState.value) {
                 coroutineScope.launch {
-                    isVaultBusy = true
-                    vaultBusyMessage = "正在流式加密 ${uris.size} 个视频…"
-                    try {
-                        val requests = uris.map { uri ->
-                            val displayName = queryUriDisplayName(uri)
-                            VaultCryptoStorage.ImportVideoRequest(
-                                contentUri = uri,
-                                displayName = displayName,
-                                originalRelativePath = "Movies/LiquidPlayer",
-                                durationMs = 0L,
-                                targetFolderId = targetFolderId,
-                            )
-                        }
-                        val batch = container.vaultCryptoStorage.importVideosToVault(requests)
-                        val importedCount = batch.importedEntities.size
-                        if (batch.pendingDeleteUris.isNotEmpty()) {
-                            val sender = container.vaultCryptoStorage.createDeleteRequestIntentSender(
-                                batch.pendingDeleteUris
-                            )
-                            if (sender != null) {
-                                pendingDeleteMediaKeys = batch.pendingDeleteUris.map { it.toString() }
-                                pendingResultToastMessage = "已加密导入 $importedCount 个视频并移除原文件"
-                                scopedStorageSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                            }
-                        } else if (batch.recoverableIntentSenders.isNotEmpty()) {
-                            pendingDeleteMediaKeys = uris.map { it.toString() }
-                            pendingResultToastMessage = "已加密导入 $importedCount 个视频并移除原文件"
-                            scopedStorageSenderLauncher.launch(
-                                IntentSenderRequest.Builder(batch.recoverableIntentSenders.first()).build()
-                            )
-                        }
-                        triggerLibraryRefresh(silent = true)
-                        toastHostState.enqueue("成功加密导入 $importedCount 个视频")
-                    } catch (error: Exception) {
-                        toastHostState.enqueue("批量导入失败：${error.message ?: "未知错误"}")
-                    } finally {
-                        isVaultBusy = false
-                        vaultBusyMessage = null
+                    val choice = modalHostState.showAlert(
+                        title = "需要所有文件访问权限",
+                        message = "授予后，视频将直接移至 .LiquidPlayer/.privateFolder/ 隐藏目录（毫秒级瞬移，卸载应用不丢失）。暂不授权则会拷贝到应用目录（卸载会丢失）。",
+                        confirmLabel = "去授权",
+                        neutralLabel = "暂不授权，继续移入",
+                        dismissLabel = "取消",
+                    )
+                    when (choice) {
+                        LiquidAlertResult.Confirmed -> promptAllFilesAccessForPrivateFolder()
+                        LiquidAlertResult.Neutral -> executeMoveVideosToVault(items, targetFolderName)
+                        else -> Unit
                     }
                 }
+            } else {
+                executeMoveVideosToVault(items, targetFolderName)
             }
-            onDispose {
-                onVaultImportRequested = null
+        }
+
+        // 消费从系统文件选择器返回的批量导入请求（状态缓存可抵御“不保留活动”下的 Activity 重建）
+        val pendingVaultImportUris = pendingVaultImportUrisState.value
+        LaunchedEffect(pendingVaultImportUris) {
+            if (pendingVaultImportUris.isEmpty()) return@LaunchedEffect
+            val uris = pendingVaultImportUris
+            pendingVaultImportUrisState.value = emptyList()
+            val targetFolderId = pendingVaultImportFolderId
+            pendingVaultImportFolderId = null
+            coroutineScope.launch {
+                isVaultBusy = true
+                vaultBusyMessage = "正在移入 ${uris.size} 个视频…"
+                try {
+                    val requests = uris.map { uri ->
+                        val displayName = queryUriDisplayName(uri)
+                        val (origRelPath, origFilePath) = resolveImportOriginalLocation(uri)
+                        VaultCryptoStorage.ImportVideoRequest(
+                            contentUri = uri,
+                            displayName = displayName,
+                            originalRelativePath = origRelPath,
+                            originalFilePath = origFilePath,
+                            durationMs = 0L,
+                            targetFolderId = targetFolderId,
+                        )
+                    }
+                    val batch = container.vaultCryptoStorage.importVideosToVault(requests)
+                    val importedCount = batch.importedEntities.size
+                    val importedIds = batch.importedEntities.map { it.vaultId }
+                    if (importedIds.isNotEmpty()) {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            runCatching { container.vaultCryptoStorage.backfillMissingThumbnails(importedIds) }
+                        }
+                    }
+                    if (batch.pendingDeleteUris.isNotEmpty()) {
+                        val sender = container.vaultCryptoStorage.createDeleteRequestIntentSender(
+                            batch.pendingDeleteUris
+                        )
+                        if (sender != null) {
+                            pendingDeleteMediaKeys = batch.pendingDeleteUris.map { it.toString() }
+                            pendingResultToastMessage = "已移入 $importedCount 个视频并移除原文件"
+                            scopedStorageSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                        }
+                    } else if (batch.recoverableIntentSenders.isNotEmpty()) {
+                        pendingDeleteMediaKeys = uris.map { it.toString() }
+                        pendingResultToastMessage = "已移入 $importedCount 个视频并移除原文件"
+                        scopedStorageSenderLauncher.launch(
+                            IntentSenderRequest.Builder(batch.recoverableIntentSenders.first()).build()
+                        )
+                    }
+                    triggerLibraryRefresh(silent = true)
+                    toastHostState.enqueue("成功移入 $importedCount 个视频")
+                } catch (error: Exception) {
+                    toastHostState.enqueue("批量导入失败：${error.message ?: "未知错误"}")
+                } finally {
+                    isVaultBusy = false
+                    vaultBusyMessage = null
+                }
             }
         }
 
@@ -460,6 +809,7 @@ class MainActivity : FragmentActivity() {
                 when (result) {
                     is BiometricAuthResult.Success -> {
                         vaultErrorMessage = null
+                        container.setVaultSessionUnlocked(true)
                         vaultMode = VaultScreenMode.Unlocked
                         pendingMoveToVaultAfterPin?.let { pending ->
                             pendingMoveToVaultAfterPin = null
@@ -479,7 +829,10 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        fun openPrivateVault(openForChangePin: Boolean = false) {
+        fun openPrivateVault(
+            openForPinSettings: Boolean = false,
+            openForRemovePin: Boolean = false,
+        ) {
             // 先同步挂载防截屏标记，确保保险箱首帧渲染前即已受 FLAG_SECURE 保护
             applyWindowSecureFlag(true)
             vaultErrorMessage = null
@@ -488,10 +841,13 @@ class MainActivity : FragmentActivity() {
             val pinExists = container.vaultAuthManager.isPinSet()
             hasVaultPin = pinExists
             vaultMode = when {
-                !pinExists -> VaultScreenMode.SetupPin
-                openForChangePin -> VaultScreenMode.ChangePin
+                openForRemovePin && pinExists -> VaultScreenMode.RemovePin
+                openForPinSettings && !pinExists -> VaultScreenMode.SetupPin
+                openForPinSettings && pinExists -> VaultScreenMode.ChangePin
+                !pinExists -> VaultScreenMode.Unlocked
                 else -> VaultScreenMode.VerifyPin
             }
+            container.setVaultSessionUnlocked(vaultMode == VaultScreenMode.Unlocked)
             isVaultVisible = true
             if (vaultMode == VaultScreenMode.VerifyPin && prefs.vaultBiometricEnabled) {
                 promptBiometricUnlock()
@@ -500,6 +856,7 @@ class MainActivity : FragmentActivity() {
 
         fun closePrivateVault() {
             isVaultVisible = false
+            container.setVaultSessionUnlocked(false)
             vaultErrorMessage = null
             pendingMoveToVaultAfterPin = null
             currentVaultFolderId = null
@@ -512,53 +869,33 @@ class MainActivity : FragmentActivity() {
         val uiVideos = remember(allVideoItems) { allVideoItems.map { it.toUiVideoItem() } }
         val uiVideoByKey = remember(uiVideos) { uiVideos.associateBy { it.mediaKey } }
 
-        val uiFolderViewMode = prefs.folderDisplayMode.toUiFolderMode()
-        val activeTreeLevel = remember(allVideoItems, uiFolderViewMode, currentFolderPath) {
-            if (uiFolderViewMode == FolderViewMode.Tree) {
-                VideoLibraryRepository.buildDirectoryTree(
-                    videos = allVideoItems,
-                    currentTreePath = currentFolderPath.orEmpty(),
-                )
-            } else {
-                null
-            }
+        val uiFolders = remember(allVideoItems) {
+            VideoLibraryRepository.buildFlatFolders(allVideoItems).map { it.toUiFolderItem() }
         }
 
-        val uiFolders = remember(allVideoItems, uiFolderViewMode, activeTreeLevel) {
-            if (uiFolderViewMode == FolderViewMode.Tree) {
-                activeTreeLevel?.childFolders?.map { it.toUiFolderItem(isTreeChild = true) }.orEmpty()
-            } else {
-                VideoLibraryRepository.buildFlatFolders(allVideoItems).map { it.toUiFolderItem() }
-            }
-        }
-
-        val currentFolderVideos = remember(allVideoItems, uiFolderViewMode, currentFolderPath, activeTreeLevel) {
+        val currentFolderVideos = remember(allVideoItems, currentFolderPath) {
             val activePath = currentFolderPath ?: return@remember emptyList()
-            if (uiFolderViewMode == FolderViewMode.Tree) {
-                activeTreeLevel?.directVideos?.map { it.toUiVideoItem() }.orEmpty()
-            } else {
-                val normalized = VideoLibraryRepository.normalizeFolderPath(activePath)
-                allVideoItems
-                    .filter { VideoLibraryRepository.normalizeFolderPath(it.folderPath) == normalized }
-                    .map { it.toUiVideoItem() }
-            }
+            val normalized = VideoLibraryRepository.normalizeFolderPath(activePath)
+            allVideoItems
+                .filter { VideoLibraryRepository.normalizeFolderPath(it.folderPath) == normalized }
+                .map { it.toUiVideoItem() }
         }
 
-        val folderBreadcrumbs = remember(activeTreeLevel, uiFolderViewMode, currentFolderPath) {
-            if (uiFolderViewMode == FolderViewMode.Tree && currentFolderPath != null) {
-                // VideoLibraryScreen 已内置“根目录”胶囊，此处去掉首位 Root 节点避免重复
-                activeTreeLevel?.breadcrumbs?.drop(1)?.map { it.treePath to it.label }.orEmpty()
-            } else {
-                emptyList()
-            }
-        }
-
-        val currentFolderName = remember(currentFolderPath, uiFolderViewMode) {
+        val currentFolderName = remember(currentFolderPath) {
             val path = currentFolderPath ?: return@remember null
             path.substringAfterLast('/').ifBlank { path }
         }
 
-        val uiPlaylists = remember(playlistSummaries) { playlistSummaries.map { it.toUiPlaylist() } }
+        val uiPlaylists = remember(playlistSummaries, allVideoItems) {
+            val coverByContentUri = allVideoItems
+                .filter { it.hasCustomCover }
+                .associate { it.contentUri to it.effectiveThumbnailUri }
+            playlistSummaries.map { row ->
+                val base = row.toUiPlaylist()
+                val overriddenCover = base.coverVideoUri?.let { coverByContentUri[it] }
+                if (overriddenCover != null) base.copy(coverVideoUri = overriddenCover) else base
+            }
+        }
         val selectedPlaylist = remember(uiPlaylists, selectedPlaylistId) {
             uiPlaylists.firstOrNull { it.id == selectedPlaylistId }
         }
@@ -572,11 +909,16 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        val effectiveVaultFolderId = remember(vaultFolderEntities, currentVaultFolderId) {
-            VaultFolderTreeHelper.resolveEffectiveFolderId(vaultFolderEntities, currentVaultFolderId)
+        val effectiveVaultFolderId = remember(vaultFoldersLoaded, vaultFolderEntities, currentVaultFolderId) {
+            if (!vaultFoldersLoaded) {
+                // 等待 Room 首帧真实数据到达前先保留恢复出的目录 ID，避免重建首帧误清回根目录
+                currentVaultFolderId
+            } else {
+                VaultFolderTreeHelper.resolveEffectiveFolderId(vaultFolderEntities, currentVaultFolderId)
+            }
         }
-        LaunchedEffect(effectiveVaultFolderId, currentVaultFolderId) {
-            if (currentVaultFolderId != null && effectiveVaultFolderId == null) {
+        LaunchedEffect(vaultFoldersLoaded, effectiveVaultFolderId, currentVaultFolderId) {
+            if (vaultFoldersLoaded && currentVaultFolderId != null && effectiveVaultFolderId == null) {
                 currentVaultFolderId = null
             }
         }
@@ -614,12 +956,18 @@ class MainActivity : FragmentActivity() {
                 }
         }
 
-        val uiCurrentVaultVideos = remember(vaultFolderEntities, vaultEntities, effectiveVaultFolderId) {
-            VaultFolderTreeHelper.listDirectVideos(
-                folders = vaultFolderEntities,
-                videos = vaultEntities,
-                currentFolderId = effectiveVaultFolderId,
-            ).map { it.toUiVaultVideo(container.vaultCryptoStorage) }
+        val uiCurrentVaultVideos = remember(vaultFoldersLoaded, vaultFolderEntities, vaultEntities, effectiveVaultFolderId) {
+            val directVideos = if (!vaultFoldersLoaded) {
+                // 文件夹列表未就绪前仅精确匹配当前目录，防止子目录视频短暂闪入根目录
+                vaultEntities.filter { it.folderId == effectiveVaultFolderId }
+            } else {
+                VaultFolderTreeHelper.listDirectVideos(
+                    folders = vaultFolderEntities,
+                    videos = vaultEntities,
+                    currentFolderId = effectiveVaultFolderId,
+                )
+            }
+            directVideos.map { it.toUiVaultVideo(container.vaultCryptoStorage) }
         }
 
         val biometricAvailable = remember {
@@ -832,56 +1180,70 @@ class MainActivity : FragmentActivity() {
         val libraryUiState = VideoLibraryUiState(
             sectionTab = sectionTab,
             viewMode = prefs.videoViewMode.toUiViewMode(),
-            folderViewMode = uiFolderViewMode,
             sortField = prefs.sortBy.toUiSortField(),
             sortDirection = prefs.sortOrder.toUiSortDirection(),
             searchQuery = searchQuery,
             isSearchActive = isSearchActive,
             isLoading = isScanningState.value,
             hasStoragePermission = hasStoragePermissionState.value,
-            hideVaultEntrance = prefs.hideVaultEntry,
             recentPlays = uiRecentPlays,
             recentSectionExpanded = prefs.showRecentSection,
             videos = uiVideos,
             folders = uiFolders,
             currentFolderPath = currentFolderPath,
             currentFolderName = currentFolderName,
-            folderBreadcrumbs = folderBreadcrumbs,
             currentFolderVideos = currentFolderVideos,
             playlists = uiPlaylists,
             selectedPlaylist = selectedPlaylist,
             selectedPlaylistVideos = selectedPlaylistVideos,
         )
 
-        // 统一处理返回键层级：私密保险箱 -> DLNA 投屏 -> 设置页切回视频列表 -> 片单详情 -> 文件夹上级 -> 搜索栏
-        BackHandler(
-            enabled = isVaultVisible ||
-                dlnaTargetVideo != null ||
-                currentTab != MainTab.Video ||
-                selectedPlaylistId != null ||
-                currentFolderPath != null ||
-                isSearchActive
-        ) {
+        // 记录主页上次按下返回键的时间戳（单调时钟），用于二次返回确认退出
+        var lastBackPressElapsedMs by remember { mutableStateOf(0L) }
+
+        // 统一处理返回键层级：封面调整弹窗 -> 私密保险箱 -> DLNA 投屏 -> 设置页切回视频列表 -> 片单详情 -> 文件夹上级 -> 搜索栏 -> 主页二次返回退出
+        BackHandler(enabled = true) {
             when {
-                isVaultVisible -> closePrivateVault()
+                coverPickerTarget != null -> {
+                    lastBackPressElapsedMs = 0L
+                    if (!coverPickerIsSaving) {
+                        closeCoverPicker()
+                    }
+                }
+                isVaultVisible -> {
+                    lastBackPressElapsedMs = 0L
+                    closePrivateVault()
+                }
                 dlnaTargetVideo != null -> {
+                    lastBackPressElapsedMs = 0L
                     container.dlnaCastManager.stopScan()
                     dlnaTargetVideo = null
                 }
                 currentTab != MainTab.Video -> {
+                    lastBackPressElapsedMs = 0L
                     currentTab = MainTab.Video
                 }
-                selectedPlaylistId != null -> selectedPlaylistId = null
+                selectedPlaylistId != null -> {
+                    lastBackPressElapsedMs = 0L
+                    selectedPlaylistId = null
+                }
                 currentFolderPath != null -> {
-                    currentFolderPath = if (uiFolderViewMode == FolderViewMode.Tree) {
-                        activeTreeLevel?.parentTreePath?.takeIf { it.isNotEmpty() }
-                    } else {
-                        null
-                    }
+                    lastBackPressElapsedMs = 0L
+                    currentFolderPath = null
                 }
                 isSearchActive -> {
+                    lastBackPressElapsedMs = 0L
                     isSearchActive = false
                     searchQueryFlow.value = ""
+                }
+                else -> {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastBackPressElapsedMs <= EXIT_CONFIRM_WINDOW_MS) {
+                        finish()
+                    } else {
+                        lastBackPressElapsedMs = now
+                        toastHostState.enqueue("再按一次返回桌面", LiquidToastDuration.Short)
+                    }
                 }
             }
         }
@@ -900,6 +1262,7 @@ class MainActivity : FragmentActivity() {
             Box(modifier = Modifier.fillMaxSize()) {
                 MainShellScreen(
                     currentTab = currentTab,
+                    showBottomBar = !(currentTab == MainTab.Video && isVideoSelectionMode),
                     onTabSelect = { currentTab = it },
                     onTabReselect = { tab ->
                         if (tab == MainTab.Video) {
@@ -917,7 +1280,6 @@ class MainActivity : FragmentActivity() {
                     onCloseBackgroundAudio = {
                         container.playerSessionStore.stopBackgroundPlaybackAndDismiss(this@MainActivity)
                     },
-                    customWallpaperPath = prefs.customWallpaperUri.takeIf { it.isNotBlank() },
                     modalHostState = modalHostState,
                     toastHostState = toastHostState,
                     videoTab = {
@@ -936,12 +1298,6 @@ class MainActivity : FragmentActivity() {
                                 onChangeViewMode = { mode ->
                                     coroutineScope.launch {
                                         container.preferencesRepository.setVideoViewMode(mode.toDataViewMode())
-                                    }
-                                },
-                                onChangeFolderViewMode = { mode ->
-                                    currentFolderPath = null
-                                    coroutineScope.launch {
-                                        container.preferencesRepository.setFolderDisplayMode(mode.toDataFolderMode())
                                     }
                                 },
                                 onChangeSort = { field, direction ->
@@ -975,7 +1331,7 @@ class MainActivity : FragmentActivity() {
                                     requestVideoPermissions()
                                 },
                                 onOpenPrivateVault = {
-                                    openPrivateVault(openForChangePin = false)
+                                    openPrivateVault()
                                 },
                                 onPlayVideo = { video, queue ->
                                     val dataItem = videoByKey[video.mediaKey]
@@ -1015,6 +1371,14 @@ class MainActivity : FragmentActivity() {
                                         container.dlnaCastManager.startScan()
                                     } else {
                                         toastHostState.enqueue("未找到可投屏的本地视频记录")
+                                    }
+                                },
+                                onEditCover = { video ->
+                                    val dataItem = videoByKey[video.mediaKey]
+                                    if (dataItem != null) {
+                                        openCoverPicker(CoverPickerTarget.Library(dataItem))
+                                    } else {
+                                        toastHostState.enqueue("未找到对应的本地视频记录")
                                     }
                                 },
                                 onRenameVideo = { video, newName ->
@@ -1058,6 +1422,29 @@ class MainActivity : FragmentActivity() {
                                         }
                                     }
                                 },
+                                onDeleteVideos = { videos ->
+                                    val dataItems = videos.mapNotNull { videoByKey[it.mediaKey] }
+                                    if (dataItems.isEmpty()) return@VideoLibraryCallbacks
+                                    coroutineScope.launch {
+                                        val successMsg = if (dataItems.size == 1) "已删除视频" else "已删除 ${dataItems.size} 个视频"
+                                        when (val result = container.videoLibraryRepository.deleteVideos(dataItems)) {
+                                            is MediaFileOperationResult.Success -> {
+                                                toastHostState.enqueue(successMsg)
+                                                triggerLibraryRefresh(silent = true)
+                                            }
+                                            is MediaFileOperationResult.RequiresUserConfirmation -> {
+                                                pendingDeleteMediaKeys = result.pendingMediaKeys
+                                                pendingResultToastMessage = successMsg
+                                                scopedStorageSenderLauncher.launch(
+                                                    IntentSenderRequest.Builder(result.intentSender).build()
+                                                )
+                                            }
+                                            is MediaFileOperationResult.Failure -> {
+                                                toastHostState.enqueue(result.reason)
+                                            }
+                                        }
+                                    }
+                                },
                                 onShareVideo = { video ->
                                     val dataItem = videoByKey[video.mediaKey] ?: return@VideoLibraryCallbacks
                                     runCatching {
@@ -1070,15 +1457,26 @@ class MainActivity : FragmentActivity() {
                                         toastHostState.enqueue("无法调起系统分享")
                                     }
                                 },
+                                onShareVideos = { videos ->
+                                    val dataItems = videos.mapNotNull { videoByKey[it.mediaKey] }
+                                    if (dataItems.isEmpty()) return@VideoLibraryCallbacks
+                                    runCatching {
+                                        val shareIntent = container.videoLibraryRepository.createShareVideosIntent(
+                                            videos = dataItems,
+                                            chooserTitle = getString(R.string.action_share),
+                                        )
+                                        startActivity(shareIntent)
+                                    }.onFailure {
+                                        toastHostState.enqueue("无法调起系统分享")
+                                    }
+                                },
                                 onMoveToPrivateVault = { video ->
                                     val dataItem = videoByKey[video.mediaKey] ?: return@VideoLibraryCallbacks
-                                    if (!container.vaultAuthManager.isPinSet()) {
-                                        pendingMoveToVaultAfterPin = dataItem
-                                        toastHostState.enqueue("请先设置 4 位私密保险箱 PIN 码")
-                                        openPrivateVault(openForChangePin = false)
-                                    } else {
-                                        executeMoveVideoToVault(dataItem)
-                                    }
+                                    requestMoveVideosToVaultWithPermissionCheck(listOf(dataItem))
+                                },
+                                onMoveVideosToPrivateVault = { videos ->
+                                    val dataItems = videos.mapNotNull { videoByKey[it.mediaKey] }
+                                    requestMoveVideosToVaultWithPermissionCheck(dataItems)
                                 },
                                 onAddVideoToPlaylist = { video, playlistId ->
                                     val dataItem = videoByKey[video.mediaKey] ?: return@VideoLibraryCallbacks
@@ -1090,51 +1488,97 @@ class MainActivity : FragmentActivity() {
                                         toastHostState.enqueue("已加入片单")
                                     }
                                 },
+                                onAddVideosToPlaylist = { videos, playlistId ->
+                                    val dataItems = videos.mapNotNull { videoByKey[it.mediaKey] }
+                                    if (dataItems.isEmpty()) return@VideoLibraryCallbacks
+                                    coroutineScope.launch {
+                                        container.videoLibraryRepository.addVideosToPlaylist(
+                                            playlistId = playlistId,
+                                            videos = dataItems,
+                                        )
+                                        val msg = if (dataItems.size == 1) {
+                                            "已加入片单"
+                                        } else {
+                                            "已将 ${dataItems.size} 个视频加入片单"
+                                        }
+                                        toastHostState.enqueue(msg)
+                                    }
+                                },
+                                onCreatePlaylistAndAddVideos = { name, videos ->
+                                    val dataItems = videos.mapNotNull { videoByKey[it.mediaKey] }
+                                    coroutineScope.launch {
+                                        runCatching {
+                                            val playlistId = container.videoLibraryRepository.createPlaylist(name)
+                                            if (dataItems.isNotEmpty()) {
+                                                container.videoLibraryRepository.addVideosToPlaylist(
+                                                    playlistId = playlistId,
+                                                    videos = dataItems,
+                                                )
+                                            }
+                                            dataItems.size
+                                        }.onSuccess { count ->
+                                            val msg = if (count > 0) {
+                                                "已创建片单「$name」并加入 $count 个视频"
+                                            } else {
+                                                "已创建片单「$name」"
+                                            }
+                                            toastHostState.enqueue(msg)
+                                        }.onFailure {
+                                            toastHostState.enqueue(it.message ?: "创建片单失败")
+                                        }
+                                    }
+                                },
                                 onRemoveVideoFromPlaylist = { playlistId, mediaKey ->
                                     coroutineScope.launch {
                                         container.videoLibraryRepository.removeVideoFromPlaylist(playlistId, mediaKey)
                                         toastHostState.enqueue("已从片单移出")
                                     }
                                 },
+                                onRemoveVideosFromPlaylist = { playlistId, mediaKeys ->
+                                    if (mediaKeys.isEmpty()) return@VideoLibraryCallbacks
+                                    coroutineScope.launch {
+                                        container.videoLibraryRepository.removeVideosFromPlaylist(playlistId, mediaKeys)
+                                        val msg = if (mediaKeys.size == 1) {
+                                            "已从片单移出"
+                                        } else {
+                                            "已从片单移出 ${mediaKeys.size} 个视频"
+                                        }
+                                        toastHostState.enqueue(msg)
+                                    }
+                                },
+                                onSelectionModeChange = { active ->
+                                    isVideoSelectionMode = active
+                                },
                                 onOpenFolder = { folder ->
                                     currentFolderPath = folder.path
                                 },
                                 onNavigateFolderUp = {
-                                    currentFolderPath = if (uiFolderViewMode == FolderViewMode.Tree) {
-                                        activeTreeLevel?.parentTreePath?.takeIf { it.isNotEmpty() }
-                                    } else {
-                                        null
-                                    }
+                                    currentFolderPath = null
                                 },
-                                onNavigateFolderBreadcrumb = { path ->
-                                    currentFolderPath = path
+                                onMoveFolderToPrivateVault = { folder ->
+                                    val normalizedTarget = VideoLibraryRepository.normalizeFolderPath(folder.path)
+                                    val folderVideos = allVideoItems.filter { item ->
+                                        VideoLibraryRepository.normalizeFolderPath(item.folderPath)
+                                            .equals(normalizedTarget, ignoreCase = true)
+                                    }
+                                    if (folderVideos.isEmpty()) {
+                                        toastHostState.enqueue("该文件夹内暂无可移入的视频")
+                                    } else {
+                                        requestMoveVideosToVaultWithPermissionCheck(
+                                            items = folderVideos,
+                                            targetFolderName = folder.name,
+                                        )
+                                    }
                                 },
                                 onBlacklistFolder = { folder ->
-                                    // 树状模式下 folder.path 为相对路径，映射回真实目录路径写入黑名单
-                                    val resolvedPath = if (uiFolderViewMode == FolderViewMode.Tree) {
-                                        allVideoItems.firstOrNull { item ->
-                                            val treePath = VideoLibraryRepository.normalizeRelativeTreePath(
-                                                item.relativePath,
-                                                item.folderPath,
-                                            )
-                                            treePath.equals(folder.path, ignoreCase = true) ||
-                                                treePath.startsWith("${folder.path}/", ignoreCase = true)
-                                        }?.let { matched ->
-                                            // 提取匹配视频到目标树目录层级的真实绝对前缀
-                                            val normalizedFolder = VideoLibraryRepository.normalizeFolderPath(matched.folderPath)
-                                            val idx = normalizedFolder.indexOf("/${folder.path}", ignoreCase = true)
-                                            if (idx >= 0) {
-                                                normalizedFolder.substring(0, idx + 1 + folder.path.length)
-                                            } else {
-                                                matched.folderPath
-                                            }
-                                        } ?: folder.path
-                                    } else {
-                                        folder.path
-                                    }
                                     coroutineScope.launch {
-                                        container.preferencesRepository.addBlacklistFolder(resolvedPath)
-                                        if (currentFolderPath == folder.path) {
+                                        container.preferencesRepository.addBlacklistFolder(folder.path)
+                                        val activeFolder = currentFolderPath
+                                        if (activeFolder != null && (
+                                                activeFolder.equals(folder.path, ignoreCase = true) ||
+                                                    activeFolder.startsWith("${folder.path}/", ignoreCase = true)
+                                                )
+                                        ) {
                                             currentFolderPath = null
                                         }
                                         toastHostState.enqueue("已将「${folder.name}」加入黑名单")
@@ -1194,15 +1638,6 @@ class MainActivity : FragmentActivity() {
                                         container.preferencesRepository.setPowerSaveSurfaceView(!enabled)
                                     }
                                 },
-                                onPickCustomWallpaper = {
-                                    wallpaperPickerLauncher.launch(arrayOf("image/*"))
-                                },
-                                onClearCustomWallpaper = {
-                                    coroutineScope.launch {
-                                        container.preferencesRepository.setCustomWallpaperUri("")
-                                        toastHostState.enqueue("已恢复默认日夜流光背景")
-                                    }
-                                },
                                 onChangeDefaultDecoder = { mode ->
                                     coroutineScope.launch {
                                         container.preferencesRepository.setDefaultDecoder(mode.toDataDecoderPreference())
@@ -1259,24 +1694,18 @@ class MainActivity : FragmentActivity() {
                                         container.preferencesRepository.setShowRemainingTime(show)
                                     }
                                 },
-                                onChangeScreenshotNaming = { naming ->
+                                onChangeLeftVerticalSwipeAction = { action ->
                                     coroutineScope.launch {
-                                        container.preferencesRepository.setScreenshotNamingMode(naming.toDataScreenshotNaming())
+                                        container.preferencesRepository.updateGestures {
+                                            it.copy(leftVerticalSwipeAction = action.toDataVerticalSwipeAction())
+                                        }
                                     }
                                 },
-                                onChangeScreenshotFormat = { format ->
+                                onChangeRightVerticalSwipeAction = { action ->
                                     coroutineScope.launch {
-                                        container.preferencesRepository.setScreenshotFormat(format.toDataScreenshotFormat())
-                                    }
-                                },
-                                onToggleGestureBrightness = { enabled ->
-                                    coroutineScope.launch {
-                                        container.preferencesRepository.updateGestures { it.copy(brightnessEnabled = enabled) }
-                                    }
-                                },
-                                onToggleGestureVolume = { enabled ->
-                                    coroutineScope.launch {
-                                        container.preferencesRepository.updateGestures { it.copy(volumeEnabled = enabled) }
+                                        container.preferencesRepository.updateGestures {
+                                            it.copy(rightVerticalSwipeAction = action.toDataVerticalSwipeAction())
+                                        }
                                     }
                                 },
                                 onToggleGestureSeek = { enabled ->
@@ -1309,6 +1738,16 @@ class MainActivity : FragmentActivity() {
                                         container.preferencesRepository.updateGestures { it.copy(seekStepSeconds = seconds) }
                                     }
                                 },
+                                onChangeDefaultVideoSection = { section ->
+                                    sectionTab = section
+                                    currentFolderPath = null
+                                    selectedPlaylistId = null
+                                    coroutineScope.launch {
+                                        container.preferencesRepository.setDefaultVideoSection(
+                                            section.toDataDefaultVideoSection()
+                                        )
+                                    }
+                                },
                                 onRemoveBlacklistedFolder = { path ->
                                     coroutineScope.launch {
                                         container.preferencesRepository.removeBlacklistFolder(path)
@@ -1336,19 +1775,14 @@ class MainActivity : FragmentActivity() {
                                     }
                                 },
                                 onOpenVaultPinSettings = {
-                                    openPrivateVault(openForChangePin = container.vaultAuthManager.isPinSet())
+                                    openPrivateVault(openForPinSettings = true)
+                                },
+                                onRequestRemoveVaultPin = {
+                                    openPrivateVault(openForRemovePin = true)
                                 },
                                 onToggleBiometricVault = { enabled ->
                                     coroutineScope.launch {
                                         container.setVaultBiometricEnabled(enabled)
-                                    }
-                                },
-                                onToggleHideVaultEntrance = { hidden ->
-                                    coroutineScope.launch {
-                                        container.preferencesRepository.setHideVaultEntry(hidden)
-                                        if (hidden) {
-                                            toastHostState.enqueue(getString(R.string.vault_hidden_entry_hint))
-                                        }
                                     }
                                 },
                                 onCheckForUpdate = {
@@ -1373,9 +1807,11 @@ class MainActivity : FragmentActivity() {
                     PrivateVaultScreen(
                         state = PrivateVaultUiState(
                             mode = vaultMode,
+                            hasVaultPin = hasVaultPin,
                             biometricAvailable = biometricAvailable,
                             biometricEnabled = prefs.vaultBiometricEnabled,
                             showStorageNotice = !prefs.vaultStorageNoticeDismissed,
+                            isUsingExternalPrivateFolder = hasAllFilesAccessState.value,
                             errorMessage = vaultErrorMessage,
                             isBusy = isVaultBusy || isVaultPinChecking,
                             busyMessage = vaultBusyMessage,
@@ -1387,7 +1823,6 @@ class MainActivity : FragmentActivity() {
                             allFolders = uiAllVaultFolders,
                             totalVaultVideoCount = vaultEntities.size,
                         ),
-                        customWallpaperPath = prefs.customWallpaperUri.takeIf { it.isNotBlank() },
                         callbacks = PrivateVaultCallbacks(
                             onBackClick = { closePrivateVault() },
                             onSubmitSetupPin = { pin ->
@@ -1402,6 +1837,7 @@ class MainActivity : FragmentActivity() {
                                         if (ok) {
                                             hasVaultPin = true
                                             vaultErrorMessage = null
+                                            container.setVaultSessionUnlocked(true)
                                             vaultMode = VaultScreenMode.Unlocked
                                             toastHostState.enqueue("保险箱 PIN 码已设置")
                                             pendingMoveToVaultAfterPin?.let { pending ->
@@ -1427,6 +1863,7 @@ class MainActivity : FragmentActivity() {
                                         if (!isVaultVisible) return@launch
                                         if (matched) {
                                             vaultErrorMessage = null
+                                            container.setVaultSessionUnlocked(true)
                                             vaultMode = VaultScreenMode.Unlocked
                                             pendingMoveToVaultAfterPin?.let { pending ->
                                                 pendingMoveToVaultAfterPin = null
@@ -1451,6 +1888,7 @@ class MainActivity : FragmentActivity() {
                                         if (!isVaultVisible) return@launch
                                         if (changed) {
                                             vaultErrorMessage = null
+                                            container.setVaultSessionUnlocked(true)
                                             vaultMode = VaultScreenMode.Unlocked
                                             toastHostState.enqueue("保险箱密码修改成功")
                                         } else {
@@ -1461,15 +1899,45 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
                             },
+                            onSubmitRemovePin = { pin ->
+                                if (isVaultPinChecking) return@PrivateVaultCallbacks
+                                coroutineScope.launch {
+                                    isVaultPinChecking = true
+                                    try {
+                                        val verified = withContext(Dispatchers.Default) {
+                                            container.vaultAuthManager.verifyPin(pin)
+                                        }
+                                        if (!isVaultVisible) return@launch
+                                        if (verified) {
+                                            container.vaultAuthManager.clearPin()
+                                            hasVaultPin = false
+                                            vaultErrorMessage = null
+                                            closePrivateVault()
+                                            toastHostState.enqueue("已清除保险箱 PIN 密码")
+                                        } else {
+                                            vaultErrorMessage = getString(R.string.vault_pin_incorrect)
+                                        }
+                                    } finally {
+                                        isVaultPinChecking = false
+                                    }
+                                }
+                            },
                             onRequestBiometricUnlock = { promptBiometricUnlock() },
                             onRequestChangePinMode = {
                                 vaultErrorMessage = null
-                                vaultMode = VaultScreenMode.ChangePin
+                                vaultMode = if (container.vaultAuthManager.isPinSet()) {
+                                    VaultScreenMode.ChangePin
+                                } else {
+                                    VaultScreenMode.SetupPin
+                                }
                             },
                             onDismissStorageNotice = {
                                 coroutineScope.launch {
                                     container.preferencesRepository.setVaultStorageNoticeDismissed(true)
                                 }
+                            },
+                            onRequestAllFilesAccess = {
+                                promptAllFilesAccessForPrivateFolder()
                             },
                             onAddVideosToVault = {
                                 pendingVaultImportFolderId = effectiveVaultFolderId
@@ -1484,24 +1952,32 @@ class MainActivity : FragmentActivity() {
                                     )
                                 )
                             },
+                            onEditVideoCover = { video: VaultVideoUi ->
+                                val entity = vaultEntities.firstOrNull { it.vaultId == video.id }
+                                if (entity != null) {
+                                    openCoverPicker(CoverPickerTarget.Vault(entity))
+                                } else {
+                                    toastHostState.enqueue("未找到对应的私密视频记录")
+                                }
+                            },
                             onExportSelectedToGallery = { selectedList ->
                                 coroutineScope.launch {
                                     val idSet = selectedList.map { it.id }.toSet()
                                     val targets = vaultEntities.filter { it.vaultId in idSet }
                                     if (targets.isEmpty()) return@launch
                                     isVaultBusy = true
-                                    vaultBusyMessage = "正在解密导回相册（${targets.size} 个）…"
+                                    vaultBusyMessage = "正在移出至 Movies/LiquidPlayer（${targets.size} 个）…"
                                     try {
                                         val exportResult = container.vaultCryptoStorage.exportVideosFromVault(targets)
                                         triggerLibraryRefresh(silent = true)
                                         val msg = if (exportResult.failedIds.isEmpty()) {
-                                            "已解密导回 ${exportResult.exportedIds.size} 个视频至相册"
+                                            "已移出 ${exportResult.exportedIds.size} 个视频至 Movies/LiquidPlayer"
                                         } else {
-                                            "已导出 ${exportResult.exportedIds.size} 个，失败 ${exportResult.failedIds.size} 个"
+                                            "已移出 ${exportResult.exportedIds.size} 个，失败 ${exportResult.failedIds.size} 个"
                                         }
                                         toastHostState.enqueue(msg)
                                     } catch (error: Exception) {
-                                        toastHostState.enqueue("导出失败：${error.message ?: "未知错误"}")
+                                        toastHostState.enqueue("移出失败：${error.message ?: "未知错误"}")
                                     } finally {
                                         isVaultBusy = false
                                         vaultBusyMessage = null
@@ -1514,7 +1990,7 @@ class MainActivity : FragmentActivity() {
                                     val targets = vaultEntities.filter { it.vaultId in idSet }
                                     if (targets.isEmpty()) return@launch
                                     isVaultBusy = true
-                                    vaultBusyMessage = "正在彻底擦除密文…"
+                                    vaultBusyMessage = "正在彻底删除私密视频…"
                                     try {
                                         val deletedCount = container.vaultCryptoStorage.deleteVaultVideos(targets)
                                         toastHostState.enqueue("已彻底删除 $deletedCount 个私密视频")
@@ -1607,13 +2083,13 @@ class MainActivity : FragmentActivity() {
                                             toastHostState.enqueue("该文件夹内暂无可导出的视频")
                                             return@launch
                                         }
-                                        vaultBusyMessage = "正在解密导回相册（${targets.size} 个）…"
+                                        vaultBusyMessage = "正在移出至 Movies/LiquidPlayer（${targets.size} 个）…"
                                         val exportResult = container.vaultCryptoStorage.exportVideosFromVault(targets)
                                         triggerLibraryRefresh(silent = true)
                                         val msg = if (exportResult.failedIds.isEmpty()) {
-                                            "已将「${folder.name}」中 ${exportResult.exportedIds.size} 个视频导回相册"
+                                            "已将「${folder.name}」中 ${exportResult.exportedIds.size} 个视频移出至 Movies/LiquidPlayer"
                                         } else {
-                                            "已导出 ${exportResult.exportedIds.size} 个，失败 ${exportResult.failedIds.size} 个"
+                                            "已移出 ${exportResult.exportedIds.size} 个，失败 ${exportResult.failedIds.size} 个"
                                         }
                                         toastHostState.enqueue(msg)
                                     } catch (error: Exception) {
@@ -1646,7 +2122,7 @@ class MainActivity : FragmentActivity() {
                             onDeleteFolderWithContents = { folder ->
                                 coroutineScope.launch {
                                     isVaultBusy = true
-                                    vaultBusyMessage = "正在彻底擦除文件夹「${folder.name}」及加密视频…"
+                                    vaultBusyMessage = "正在彻底删除文件夹「${folder.name}」及私密视频…"
                                     try {
                                         val deletedCount = container.vaultCryptoStorage.deleteFolderWithContents(folder.id)
                                         if (currentVaultFolderId == folder.id) {
@@ -1681,6 +2157,106 @@ class MainActivity : FragmentActivity() {
                             onClearError = { vaultErrorMessage = null },
                         ),
                     )
+                }
+
+                // 手动调整封面叠加层（树内渲染，在私密保险箱内可完整继承 FLAG_SECURE 防截屏保护）
+                val activeCoverTarget = coverPickerTarget
+                if (activeCoverTarget != null) {
+                    androidx.compose.runtime.key(activeCoverTarget) {
+                        val targetTitle = when (activeCoverTarget) {
+                            is CoverPickerTarget.Library -> activeCoverTarget.video.displayName
+                            is CoverPickerTarget.Vault -> activeCoverTarget.entity.displayName
+                        }
+                        val fallbackCoverUri = when (activeCoverTarget) {
+                            is CoverPickerTarget.Library -> activeCoverTarget.video.effectiveThumbnailUri
+                            is CoverPickerTarget.Vault -> container.vaultCryptoStorage
+                                .resolveThumbnailFile(activeCoverTarget.entity)
+                                ?.let { file ->
+                                    Uri.fromFile(file).buildUpon()
+                                        .appendQueryParameter("v", file.lastModified().toString())
+                                        .build()
+                                        .toString()
+                                }
+                        }
+                        val showReset = when (activeCoverTarget) {
+                            is CoverPickerTarget.Library -> activeCoverTarget.video.hasCustomCover
+                            is CoverPickerTarget.Vault -> true
+                        }
+                        val resetLabel = when (activeCoverTarget) {
+                            is CoverPickerTarget.Library -> "恢复默认"
+                            is CoverPickerTarget.Vault -> "重新自动抽帧"
+                        }
+
+                        CoverPickerOverlay(
+                            videoTitle = targetTitle,
+                            durationMs = coverPickerDurationMs,
+                            initialPositionMs = coverPickerInitialPosMs,
+                            currentCoverUri = fallbackCoverUri,
+                            previewBitmap = coverPickerPreviewBitmap,
+                            isLoadingPreview = coverPickerIsLoading,
+                            isSaving = coverPickerIsSaving,
+                            previewError = coverPickerError,
+                            showResetButton = showReset,
+                            resetLabel = resetLabel,
+                            onRequestPreview = { posMs ->
+                                requestCoverPreviewFrame(activeCoverTarget, posMs)
+                            },
+                            onConfirmSave = { posMs ->
+                                if (coverPickerIsSaving) return@CoverPickerOverlay
+                                val savePosMs = if (coverPickerDurationMs <= 0L && posMs == 0L) -1L else posMs
+                                coroutineScope.launch {
+                                    coverPickerIsSaving = true
+                                    try {
+                                        val result = when (activeCoverTarget) {
+                                            is CoverPickerTarget.Library -> container.videoLibraryRepository
+                                                .saveCustomCover(activeCoverTarget.video, savePosMs)
+                                                .map { Unit }
+                                            is CoverPickerTarget.Vault -> container.vaultCryptoStorage
+                                                .saveVaultCustomCover(activeCoverTarget.entity, savePosMs)
+                                                .map { Unit }
+                                        }
+                                        result.onSuccess {
+                                            toastHostState.enqueue("封面已更新")
+                                            closeCoverPicker()
+                                        }.onFailure { err ->
+                                            toastHostState.enqueue(err.message ?: "保存封面失败")
+                                        }
+                                    } finally {
+                                        coverPickerIsSaving = false
+                                    }
+                                }
+                            },
+                            onResetCover = {
+                                if (coverPickerIsSaving) return@CoverPickerOverlay
+                                coroutineScope.launch {
+                                    coverPickerIsSaving = true
+                                    try {
+                                        when (activeCoverTarget) {
+                                            is CoverPickerTarget.Library -> {
+                                                container.videoLibraryRepository.resetCustomCover(activeCoverTarget.video)
+                                                toastHostState.enqueue("已恢复默认封面")
+                                                closeCoverPicker()
+                                            }
+                                            is CoverPickerTarget.Vault -> {
+                                                container.vaultCryptoStorage
+                                                    .resetVaultCover(activeCoverTarget.entity)
+                                                    .onSuccess {
+                                                        toastHostState.enqueue("已重新自动抽取封面")
+                                                        closeCoverPicker()
+                                                    }
+                                                    .onFailure { err ->
+                                                        toastHostState.enqueue(err.message ?: "自动抽帧失败")
+                                                    }
+                                            }
+                                        }
+                                    } finally {
+                                        coverPickerIsSaving = false
+                                    }
+                                }
+                            },
+                            onDismiss = { closeCoverPicker() },
+                        )
+                    }
                 }
 
                 // 视频库入口呼出的 DLNA 无线投屏抽屉
@@ -1797,6 +2373,7 @@ class MainActivity : FragmentActivity() {
                 isPartialPermissionState.value = false
             }
         }
+        hasAllFilesAccessState.value = container.vaultCryptoStorage.hasAllFilesOrLegacyAccess()
     }
 
     private fun requestVideoPermissions() {
@@ -1838,6 +2415,18 @@ class MainActivity : FragmentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         if (Environment.isExternalStorageManager()) return
         onToastRequested?.invoke("扫描隐藏目录与 .nomedia 需授予“所有文件访问权限”")
+        openAllFilesAccessSettings()
+    }
+
+    private fun promptAllFilesAccessForPrivateFolder() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (Environment.isExternalStorageManager()) return
+        onToastRequested?.invoke("请在设置中开启“所有文件访问权限”后重试")
+        openAllFilesAccessSettings()
+    }
+
+    private fun openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val appSpecific = Intent(
             Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
             Uri.parse("package:$packageName"),
@@ -1874,25 +2463,6 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private suspend fun copyWallpaperToSandbox(uri: Uri): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val dir = File(filesDir, "wallpaper").apply { mkdirs() }
-            val target = File(dir, "custom_wallpaper_${System.currentTimeMillis()}.img")
-            // 清理旧自定义壁纸避免占空间
-            dir.listFiles()?.forEach { old ->
-                if (old.isFile && old.name != target.name) {
-                    old.delete()
-                }
-            }
-            contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            } ?: return@withContext null
-            target.absolutePath
-        }.getOrNull()
-    }
-
     private fun queryUriDisplayName(uri: Uri): String {
         val queried = runCatching {
             contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -1907,5 +2477,158 @@ class MainActivity : FragmentActivity() {
         return queried?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "vault_video_${System.currentTimeMillis()}.mp4"
+    }
+
+    /**
+     * 尽量解析从系统文件选择器或 MediaStore 传入 URI 的原始目录（relativePath, filePath），
+     * 以便移除保险箱时恢复到原位置；无法解析时回落到 Movies/LiquidPlayer。
+     */
+    private fun resolveImportOriginalLocation(uri: Uri): Pair<String, String> {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val filePath = uri.path.orEmpty()
+            val relPath = extractRelativePathFromAbsolute(filePath)
+            return relPath to filePath
+        }
+
+        // 1. 尝试直接从 MediaStore 查询 RELATIVE_PATH / DATA
+        queryMediaStoreLocation(uri)?.let { return it }
+
+        // 2. 尝试解析 MediaDocumentsProvider URI（例如 video:12345），还原真实路径以支持 renameTo 瞬移
+        if (DocumentsContract.isDocumentUri(this, uri) &&
+            uri.authority == "com.android.providers.media.documents"
+        ) {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull().orEmpty()
+            val split = docId.split(":", limit = 2)
+            if (split.size == 2 && split[0].equals("video", ignoreCase = true)) {
+                val mediaId = split[1].toLongOrNull()
+                if (mediaId != null) {
+                    val mediaUri = ContentUris.withAppendedId(
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                        mediaId,
+                    )
+                    queryMediaStoreLocation(mediaUri)?.let { return it }
+                }
+            }
+        }
+
+        // 3. 尝试解析 ExternalStorage DocumentsContract URI（例如 primary:Download/foo/bar.mp4）
+        if (DocumentsContract.isDocumentUri(this, uri) &&
+            uri.authority == "com.android.externalstorage.documents"
+        ) {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull().orEmpty()
+            val split = docId.split(":", limit = 2)
+            if (split.size == 2 && split[0].equals("primary", ignoreCase = true)) {
+                val relativeWithFile = split[1].trimStart('/')
+                val parentRel = relativeWithFile.substringBeforeLast('/', "")
+                @Suppress("DEPRECATION")
+                val absPath = "${Environment.getExternalStorageDirectory().absolutePath}/$relativeWithFile"
+                val rel = if (parentRel.isNotBlank()) "$parentRel/" else "Movies/LiquidPlayer/"
+                return rel to absPath
+            }
+        }
+
+        return "Movies/LiquidPlayer/" to ""
+    }
+
+    private fun queryMediaStoreLocation(queryUri: Uri): Pair<String, String>? {
+        val queried = runCatching {
+            val projection = buildList {
+                @Suppress("DEPRECATION")
+                add(MediaStore.Video.Media.DATA)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(MediaStore.Video.Media.RELATIVE_PATH)
+                }
+            }.toTypedArray()
+            contentResolver.query(queryUri, projection, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    @Suppress("DEPRECATION")
+                    val dataIdx = c.getColumnIndex(MediaStore.Video.Media.DATA)
+                    val dataPath = if (dataIdx >= 0) c.getString(dataIdx).orEmpty() else ""
+                    val relPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val relIdx = c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                        if (relIdx >= 0) c.getString(relIdx).orEmpty() else ""
+                    } else {
+                        ""
+                    }
+                    relPath to dataPath
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        if (queried != null && (queried.first.isNotBlank() || queried.second.isNotBlank())) {
+            val rel = queried.first.ifBlank { extractRelativePathFromAbsolute(queried.second) }
+            return rel to queried.second
+        }
+        return null
+    }
+
+    private fun extractRelativePathFromAbsolute(filePath: String): String {
+        if (filePath.isBlank()) return "Movies/LiquidPlayer/"
+        @Suppress("DEPRECATION")
+        val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/') + "/"
+        if (filePath.startsWith(root)) {
+            val relativeWithFile = filePath.removePrefix(root)
+            val parentDir = relativeWithFile.substringBeforeLast('/', "")
+            if (parentDir.isNotBlank()) {
+                return "$parentDir/"
+            }
+        }
+        return "Movies/LiquidPlayer/"
+    }
+
+    private sealed interface CoverPickerTarget {
+        data class Library(val video: VideoItem) : CoverPickerTarget
+        data class Vault(val entity: VaultVideoEntity) : CoverPickerTarget
+    }
+
+    private companion object {
+        // 主页二次返回确认退出的有效时间窗口（毫秒）
+        const val EXIT_CONFIRM_WINDOW_MS = 2000L
+
+        const val STATE_IS_SEARCH_ACTIVE = "state_is_search_active"
+        const val STATE_SEARCH_QUERY = "state_search_query"
+        const val STATE_CURRENT_FOLDER_PATH = "state_current_folder_path"
+        const val STATE_SELECTED_PLAYLIST_ID = "state_selected_playlist_id"
+        const val STATE_IS_VAULT_VISIBLE = "state_is_vault_visible"
+        const val STATE_VAULT_MODE = "state_vault_mode"
+        const val STATE_CURRENT_VAULT_FOLDER_ID = "state_current_vault_folder_id"
+        const val STATE_PENDING_VAULT_IMPORT_FOLDER_ID = "state_pending_vault_import_folder_id"
+    }
+}
+
+/**
+ * 计算 `MainActivity` 重建恢复时私密保险箱应呈现的鉴权模式：
+ * - 未设置 PIN 时保持 `SetupPin` 或直接 `Unlocked`；
+ * - 已设置 PIN 且先前已解锁时，仅在同进程会话仍有效时保持 `Unlocked`（覆盖“不保留活动”与内存回收），
+ *   整进程被杀冷启恢复时强制降级为 `VerifyPin` 重新鉴权。
+ */
+internal fun resolveRestoredVaultMode(
+    savedMode: VaultScreenMode?,
+    isPinSet: Boolean,
+    isSessionUnlockedInProcess: Boolean,
+): VaultScreenMode {
+    if (!isPinSet) {
+        return if (savedMode == VaultScreenMode.SetupPin) {
+            VaultScreenMode.SetupPin
+        } else {
+            VaultScreenMode.Unlocked
+        }
+    }
+    return when (savedMode) {
+        VaultScreenMode.Unlocked -> {
+            if (isSessionUnlockedInProcess) {
+                VaultScreenMode.Unlocked
+            } else {
+                VaultScreenMode.VerifyPin
+            }
+        }
+        VaultScreenMode.VerifyPin,
+        VaultScreenMode.ChangePin,
+        VaultScreenMode.RemovePin,
+        -> savedMode
+        VaultScreenMode.SetupPin,
+        null,
+        -> VaultScreenMode.VerifyPin
     }
 }

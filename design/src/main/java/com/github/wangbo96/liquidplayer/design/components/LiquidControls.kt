@@ -75,7 +75,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.positionChangedIgnoreConsumed
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -385,6 +385,7 @@ fun LiquidGlassSlider(
     bufferedFraction: Float? = null,
     markerFractions: List<Float> = emptyList(),
     enabled: Boolean = true,
+    interactive: Boolean = true,
     isExternallyDragging: Boolean = false,
     trackHeight: Dp = 6.dp,
     thumbSize: Dp = 18.dp,
@@ -414,49 +415,58 @@ fun LiquidGlassSlider(
     val fillColor = if (forceDarkGlass) Color(0xFFF1F5F9) else colors.primary
     val bufferedColor = if (isNight) Color.White.copy(alpha = 0.28f) else Color(0xFF475569).copy(alpha = 0.24f)
 
+    val pointerModifier = if (interactive) {
+        Modifier.pointerInput(enabled, minVal, maxVal) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val pad = thumbSize.toPx() * 0.5f
+                val usableWidth = (size.width - pad * 2f).coerceAtLeast(1f)
+
+                fun emitAt(x: Float) {
+                    val rawFrac = ((x - pad) / usableWidth).coerceIn(0f, 1f)
+                    val r = currentRange
+                    val nextVal = r.start + (r.endInclusive - r.start) * rawFrac
+                    currentOnChange(nextVal)
+                }
+
+                isDragging = true
+                down.consume()
+                emitAt(down.position.x)
+
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                            ?: event.changes.firstOrNull()
+                            ?: break
+                        if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        // 先判定位置变化再消费事件，避免 consume() 后 positionChanged() 恒为 false 导致滑块拖不动
+                        val moved = change.positionChangedIgnoreConsumed()
+                        change.consume()
+                        if (moved) {
+                            emitAt(change.position.x)
+                        }
+                    }
+                } finally {
+                    isDragging = false
+                    currentOnFinished?.invoke()
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(maxOf(thumbSize + 14.dp, 34.dp))
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .pointerInput(enabled, minVal, maxVal) {
-                if (!enabled) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val pad = thumbSize.toPx() * 0.5f
-                    val usableWidth = (size.width - pad * 2f).coerceAtLeast(1f)
-
-                    fun emitAt(x: Float) {
-                        val rawFrac = ((x - pad) / usableWidth).coerceIn(0f, 1f)
-                        val r = currentRange
-                        val nextVal = r.start + (r.endInclusive - r.start) * rawFrac
-                        currentOnChange(nextVal)
-                    }
-
-                    isDragging = true
-                    down.consume()
-                    emitAt(down.position.x)
-
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id }
-                                ?: event.changes.firstOrNull()
-                                ?: break
-                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
-                                break
-                            }
-                            change.consume()
-                            if (change.positionChanged()) {
-                                emitAt(change.position.x)
-                            }
-                        }
-                    } finally {
-                        isDragging = false
-                        currentOnFinished?.invoke()
-                    }
-                }
-            },
+            .then(pointerModifier),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxWidth().height(maxOf(thumbSize + 14.dp, 34.dp))) {
@@ -1531,10 +1541,11 @@ private fun LiquidGlassTextFieldFrame(
 fun Modifier.liquidPressHighlight(
     interactionSource: MutableInteractionSource,
     shape: Shape = RectangleShape,
+    forceDarkGlass: Boolean = false,
 ): Modifier = composed {
     val colors = LiquidPlayerTheme.colors
-    val isNight = LocalIsNight.current
-    val isGlassOff = LocalGlassRenderTier.current == GlassRenderTier.Off
+    val isNight = forceDarkGlass || LocalIsNight.current
+    val isGlassOff = LocalGlassRenderTier.current == GlassRenderTier.Off && !forceDarkGlass
 
     val pressed by interactionSource.collectIsPressedAsState()
     val focused by interactionSource.collectIsFocusedAsState()

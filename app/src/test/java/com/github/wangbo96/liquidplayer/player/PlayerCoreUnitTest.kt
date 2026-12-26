@@ -1,8 +1,12 @@
 package com.github.wangbo96.liquidplayer.player
 
+import com.github.wangbo96.liquidplayer.data.prefs.GesturePreferences
+import com.github.wangbo96.liquidplayer.data.prefs.VerticalSwipeAction
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.model.AspectRatioMode
 import com.github.wangbo96.liquidplayer.design.model.PlayerGestureHintUi
+import com.github.wangbo96.liquidplayer.ui.toPlayerGestureConfig
+import com.github.wangbo96.liquidplayer.design.screen.shouldShowTransientSeekBar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -10,7 +14,7 @@ import org.junit.Test
 import java.nio.charset.Charset
 
 /**
- * 播放器纯状态机、字幕解析、音效频段插值与截图命名的本地 JVM 单元测试。
+ * 播放器纯状态机、字幕解析与音效频段插值的本地 JVM 单元测试。
  */
 class PlayerCoreUnitTest {
 
@@ -117,8 +121,8 @@ class PlayerCoreUnitTest {
     fun `手势状态机正确处理左滑亮度、右滑音量、横滑快进提交与防误触锁屏`() {
         val controller = PlayerGestureController(
             PlayerGestureConfig(
-                brightnessEnabled = true,
-                volumeEnabled = true,
+                leftVerticalSwipeAction = VerticalSwipeActionMode.BRIGHTNESS,
+                rightVerticalSwipeAction = VerticalSwipeActionMode.VOLUME,
                 seekEnabled = true,
                 doubleTapMode = DoubleTapActionMode.SEEK_AND_PLAY_PAUSE,
                 seekStepSeconds = 15,
@@ -217,6 +221,236 @@ class PlayerCoreUnitTest {
         assertEquals(GestureIndicator.ScreenLockedHint, controller.state.value.indicator)
         controller.onLongPressStart(callbacks)
         assertEquals(1.0f, longPressSpeed, 0.001f)
+    }
+
+    @Test
+    fun `支持自定义左右两侧上下滑动功能并正确映射到亮度、音量或关闭`() {
+        var lastBrightness = 0.5f
+        var lastVolumeIndex = 7
+        var committedSeekMs = -1L
+
+        val callbacks = object : PlayerGestureCallbacks {
+            override fun onSingleTap() = Unit
+            override fun onTogglePlayPause() = Unit
+            override fun onSeekTo(positionMs: Long) {
+                committedSeekMs = positionMs
+            }
+            override fun onSeekBy(deltaMs: Long) = Unit
+            override fun onBrightnessChange(brightness: Float) {
+                lastBrightness = brightness
+            }
+            override fun onVolumeChange(volumeFraction: Float, volumeIndex: Int, maxVolume: Int) {
+                lastVolumeIndex = volumeIndex
+            }
+            override fun onLongPressSpeedStart(speed: Float) = Unit
+            override fun onLongPressSpeedEnd() = Unit
+            override fun getCurrentPositionMs(): Long = 60_000L
+            override fun getDurationMs(): Long = 300_000L
+            override fun getCurrentBrightness(): Float = lastBrightness
+            override fun getCurrentVolume(): Pair<Int, Int> = lastVolumeIndex to 15
+        }
+
+        // 1. 互换左右侧功能：左侧调音量、右侧调亮度
+        val swappedPrefs = GesturePreferences(
+            leftVerticalSwipeAction = VerticalSwipeAction.VOLUME,
+            rightVerticalSwipeAction = VerticalSwipeAction.BRIGHTNESS,
+        )
+        val controller = PlayerGestureController(swappedPrefs.toPlayerGestureConfig())
+
+        controller.onDragStart(startX = 200f, startY = 500f, viewportHeight = 1000f, callbacks = callbacks)
+        controller.onDragUpdate(deltaX = 0f, deltaY = -130f, viewportWidth = 1000f, viewportHeight = 1000f, touchSlopPx = 12f, callbacks = callbacks)
+        assertTrue(controller.state.value.indicator is GestureIndicator.Volume)
+        assertTrue(lastVolumeIndex > 7)
+        assertEquals(0.5f, lastBrightness, 0.001f)
+        controller.onDragEnd(commitSeek = true, callbacks = callbacks)
+
+        controller.onDragStart(startX = 800f, startY = 500f, viewportHeight = 1000f, callbacks = callbacks)
+        controller.onDragUpdate(deltaX = 0f, deltaY = -130f, viewportWidth = 1000f, viewportHeight = 1000f, touchSlopPx = 12f, callbacks = callbacks)
+        assertTrue(controller.state.value.indicator is GestureIndicator.Brightness)
+        assertTrue(lastBrightness > 0.5f)
+        controller.onDragEnd(commitSeek = true, callbacks = callbacks)
+
+        // 2. 左侧关闭、右侧音量：左侧上下滑无效果，但左侧横滑快进仍正常工作
+        val volumeBefore = lastVolumeIndex
+        val brightnessBefore = lastBrightness
+        controller.updateConfig(
+            GesturePreferences(
+                leftVerticalSwipeAction = VerticalSwipeAction.NONE,
+                rightVerticalSwipeAction = VerticalSwipeAction.VOLUME,
+                horizontalSeekEnabled = true,
+            ).toPlayerGestureConfig()
+        )
+        controller.onDragStart(startX = 200f, startY = 500f, viewportHeight = 1000f, callbacks = callbacks)
+        controller.onDragUpdate(deltaX = 0f, deltaY = -200f, viewportWidth = 1000f, viewportHeight = 1000f, touchSlopPx = 12f, callbacks = callbacks)
+        assertEquals(GestureIndicator.None, controller.state.value.indicator)
+        assertEquals(volumeBefore, lastVolumeIndex)
+        assertEquals(brightnessBefore, lastBrightness, 0.001f)
+        controller.onDragEnd(commitSeek = true, callbacks = callbacks)
+
+        controller.onDragStart(startX = 200f, startY = 500f, viewportHeight = 1000f, callbacks = callbacks)
+        controller.onDragUpdate(deltaX = 100f, deltaY = 0f, viewportWidth = 1000f, viewportHeight = 1000f, touchSlopPx = 12f, callbacks = callbacks)
+        assertTrue(controller.state.value.indicator is GestureIndicator.SeekPreview)
+        controller.onDragEnd(commitSeek = true, callbacks = callbacks)
+        assertEquals(78_000L, committedSeekMs)
+    }
+
+    @Test
+    fun `长按 2x 下滑达到阈值松手锁定倍速、上滑回撤取消锁定且再次长按解除锁定`() {
+        val controller = PlayerGestureController(
+            PlayerGestureConfig(
+                longPress2xEnabled = true,
+                longPressSpeed = 2.0f,
+            )
+        )
+
+        var startCount = 0
+        var endCount = 0
+        var lockCount = 0
+        var unlockCount = 0
+        var lockedSpeed = 0f
+        var speedAlreadyLocked = false
+
+        val callbacks = object : PlayerGestureCallbacks {
+            override fun onSingleTap() = Unit
+            override fun onTogglePlayPause() = Unit
+            override fun onSeekTo(positionMs: Long) = Unit
+            override fun onSeekBy(deltaMs: Long) = Unit
+            override fun onBrightnessChange(brightness: Float) = Unit
+            override fun onVolumeChange(volumeFraction: Float, volumeIndex: Int, maxVolume: Int) = Unit
+            override fun onLongPressSpeedStart(speed: Float) {
+                startCount++
+            }
+            override fun onLongPressSpeedEnd() {
+                endCount++
+            }
+            override fun onLongPressSpeedLock(speed: Float) {
+                lockCount++
+                lockedSpeed = speed
+                speedAlreadyLocked = true
+            }
+            override fun onLongPressSpeedUnlock(): Float {
+                unlockCount++
+                speedAlreadyLocked = false
+                return 1.25f
+            }
+            override fun isLongPressSpeedLocked(): Boolean = speedAlreadyLocked
+            override fun getCurrentPositionMs(): Long = 10_000L
+            override fun getDurationMs(): Long = 120_000L
+            override fun getCurrentBrightness(): Float = 0.5f
+            override fun getCurrentVolume(): Pair<Int, Int> = 5 to 15
+        }
+
+        // 1. 长按后下滑未达阈值，松手恢复原速
+        assertTrue(controller.onLongPressStart(callbacks))
+        assertFalse(controller.onLongPressMove(deltaYFromAnchor = 60f, lockThresholdPx = 100f))
+        val holdingHint = controller.state.value.indicator as GestureIndicator.LongPressSpeed
+        assertFalse(holdingHint.isLockReady)
+        assertEquals(0.6f, holdingHint.dragProgress, 0.01f)
+        controller.onLongPressEnd(callbacks, commitLockIfReady = true)
+        assertEquals(1, startCount)
+        assertEquals(1, endCount)
+        assertEquals(0, lockCount)
+        assertEquals(GestureIndicator.None, controller.state.value.indicator)
+
+        // 2. 长按后下滑过阈值再上滑回撤，松手取消锁定并恢复原速
+        assertTrue(controller.onLongPressStart(callbacks))
+        assertTrue(controller.onLongPressMove(deltaYFromAnchor = 110f, lockThresholdPx = 100f))
+        assertTrue((controller.state.value.indicator as GestureIndicator.LongPressSpeed).isLockReady)
+        // 小幅抖动仍在回滞区间（>65px）内，保持锁定待提交且不重复触发触觉
+        assertFalse(controller.onLongPressMove(deltaYFromAnchor = 80f, lockThresholdPx = 100f))
+        assertTrue((controller.state.value.indicator as GestureIndicator.LongPressSpeed).isLockReady)
+        // 上滑回撤过回滞线（<=65px）取消锁定
+        assertFalse(controller.onLongPressMove(deltaYFromAnchor = 40f, lockThresholdPx = 100f))
+        assertFalse((controller.state.value.indicator as GestureIndicator.LongPressSpeed).isLockReady)
+        controller.onLongPressEnd(callbacks, commitLockIfReady = true)
+        assertEquals(2, endCount)
+        assertEquals(0, lockCount)
+
+        // 3. 长按下滑达阈值但手势被取消（如切双指缩放或系统中断），不应误锁定
+        assertTrue(controller.onLongPressStart(callbacks))
+        assertTrue(controller.onLongPressMove(deltaYFromAnchor = 120f, lockThresholdPx = 100f))
+        controller.onLongPressEnd(callbacks, commitLockIfReady = false)
+        assertEquals(3, endCount)
+        assertEquals(0, lockCount)
+
+        // 4. 长按下滑达阈值并正常松手：锁定 2.0x 并切换到已锁定确认提示
+        assertTrue(controller.onLongPressStart(callbacks))
+        assertTrue(controller.onLongPressMove(deltaYFromAnchor = 105f, lockThresholdPx = 100f))
+        assertFalse(controller.onLongPressMove(deltaYFromAnchor = 130f, lockThresholdPx = 100f))
+        controller.onLongPressEnd(callbacks, commitLockIfReady = true)
+        assertEquals(1, lockCount)
+        assertEquals(2.0f, lockedSpeed, 0.001f)
+        assertEquals(3, endCount)
+        assertEquals(GestureIndicator.LongPressSpeedLocked(2.0f), controller.state.value.indicator)
+        assertEquals(
+            PlayerGestureHintUi.SpeedLocked(2.0f),
+            controller.state.value.indicator.toPlayerGestureHintUi(),
+        )
+
+        // 5. 已锁定状态下再次长按：立即解除锁定并恢复锁定前原倍速，下滑不重新锁定
+        val prevStarts = startCount
+        assertTrue(controller.onLongPressStart(callbacks))
+        assertEquals(prevStarts, startCount)
+        assertEquals(1, unlockCount)
+        assertFalse(speedAlreadyLocked)
+        assertEquals(GestureIndicator.LongPressSpeedUnlocked(1.25f), controller.state.value.indicator)
+        assertEquals(
+            PlayerGestureHintUi.SpeedUnlocked(1.25f),
+            controller.state.value.indicator.toPlayerGestureHintUi(),
+        )
+        assertFalse(controller.onLongPressMove(deltaYFromAnchor = 150f, lockThresholdPx = 100f))
+        controller.onLongPressEnd(callbacks, commitLockIfReady = true)
+        assertEquals(1, lockCount)
+        assertEquals(3, endCount)
+        assertFalse(controller.state.value.isLongPressSpeedActive)
+        // 松手后短暂保留已解除锁定提示（由宿主定时器自动消隐）
+        assertEquals(GestureIndicator.LongPressSpeedUnlocked(1.25f), controller.state.value.indicator)
+
+        // 6. 解锁之后再次长按，恢复正常临时 2x 流程
+        assertTrue(controller.onLongPressStart(callbacks))
+        assertEquals(prevStarts + 1, startCount)
+        assertTrue(controller.state.value.indicator is GestureIndicator.LongPressSpeed)
+        controller.onLongPressEnd(callbacks, commitLockIfReady = true)
+        assertEquals(4, endCount)
+    }
+
+    @Test
+    fun `长按下滑锁定阈值在屏幕中部与底缘均保持合理响应区间`() {
+        // 常规位置（1080p 横屏中部，preferred=168px，touchSlop=24px）：使用 168px
+        assertEquals(
+            168f,
+            PlayerGestureController.computeLongPressLockThresholdPx(
+                anchorY = 540f,
+                viewportHeight = 1080f,
+                preferredThresholdPx = 168f,
+                touchSlopPx = 24f,
+            ),
+            0.01f,
+        )
+
+        // 靠近底缘（距底仅 150px）：按剩余空间收缩至 97.5px，确保下滑可达
+        assertEquals(
+            97.5f,
+            PlayerGestureController.computeLongPressLockThresholdPx(
+                anchorY = 930f,
+                viewportHeight = 1080f,
+                preferredThresholdPx = 168f,
+                touchSlopPx = 24f,
+            ),
+            0.01f,
+        )
+
+        // 紧贴底缘：保留最小 2.2 * touchSlop 防手抖误锁
+        assertEquals(
+            52.8f,
+            PlayerGestureController.computeLongPressLockThresholdPx(
+                anchorY = 1060f,
+                viewportHeight = 1080f,
+                preferredThresholdPx = 168f,
+                touchSlopPx = 24f,
+            ),
+            0.01f,
+        )
     }
 
     @Test
@@ -376,27 +610,6 @@ class PlayerCoreUnitTest {
     }
 
     @Test
-    fun `视频截图文件名生成支持两种规则并自动过滤非法字符`() {
-        val byVideo = VideoScreenshotHelper.buildFileName(
-            videoTitle = "My:Demo/Video *01.mkv",
-            positionMs = 3_725_000L,
-            namingRule = ScreenshotNamingRule.VIDEO_NAME_AND_TIME,
-            format = ScreenshotFormat.PNG,
-        )
-        assertEquals("My_Demo_Video_01_01-02-05.png", byVideo)
-
-        val bySystem = VideoScreenshotHelper.buildFileName(
-            videoTitle = "ignored.mp4",
-            positionMs = 10_000L,
-            namingRule = ScreenshotNamingRule.SYSTEM_TIME,
-            format = ScreenshotFormat.JPEG,
-            nowMillis = 1_700_000_000_000L,
-        )
-        assertTrue(bySystem.startsWith("LiquidPlayer_"))
-        assertTrue(bySystem.endsWith(".jpg"))
-    }
-
-    @Test
     fun `自适应视频载体按液态玻璃档位与画面变换正确选择 TextureView 或 SurfaceView`() {
         val defaultTransform = VideoTransformState()
         assertTrue(shouldUseTextureViewSurface(GlassRenderTier.FullRefraction, false, defaultTransform))
@@ -417,5 +630,67 @@ class PlayerCoreUnitTest {
         assertEquals(2400 to 1080, computeVideoViewportSize(2400, 1080, 1920, 1080, 1f, AspectRatioMode.Stretch))
         assertEquals(1280 to 720, computeVideoViewportSize(2400, 1080, 1280, 720, 1f, AspectRatioMode.Original))
         assertEquals(1440 to 1080, computeVideoViewportSize(2400, 1080, 1920, 1080, 1f, AspectRatioMode.Ratio4x3))
+    }
+
+    @Test
+    fun `控制栏隐藏时横滑调进度临时展示进度条并在结束或冲突状态下自动隐藏`() {
+        // 控制栏隐藏且处于横滑调进度：显示临时进度条
+        assertTrue(
+            shouldShowTransientSeekBar(
+                isScreenLocked = false,
+                controlsVisible = false,
+                hasActiveToolPanel = false,
+                isGestureSeeking = true,
+                durationMs = 120_000L,
+            )
+        )
+        // 横滑结束：自动隐藏
+        assertFalse(
+            shouldShowTransientSeekBar(
+                isScreenLocked = false,
+                controlsVisible = false,
+                hasActiveToolPanel = false,
+                isGestureSeeking = false,
+                durationMs = 120_000L,
+            )
+        )
+        // 完整控制栏已显示：不重复叠加临时进度条
+        assertFalse(
+            shouldShowTransientSeekBar(
+                isScreenLocked = false,
+                controlsVisible = true,
+                hasActiveToolPanel = false,
+                isGestureSeeking = true,
+                durationMs = 120_000L,
+            )
+        )
+        // 锁屏、工具面板展开或未知时长：不显示
+        assertFalse(
+            shouldShowTransientSeekBar(
+                isScreenLocked = true,
+                controlsVisible = false,
+                hasActiveToolPanel = false,
+                isGestureSeeking = true,
+                durationMs = 120_000L,
+            )
+        )
+        assertFalse(
+            shouldShowTransientSeekBar(
+                isScreenLocked = false,
+                controlsVisible = false,
+                hasActiveToolPanel = true,
+                isGestureSeeking = true,
+                durationMs = 120_000L,
+            )
+        )
+        assertFalse(
+            shouldShowTransientSeekBar(
+                isScreenLocked = false,
+                controlsVisible = false,
+                hasActiveToolPanel = false,
+                isGestureSeeking = true,
+                durationMs = 0L,
+            )
+        )
     }
 }

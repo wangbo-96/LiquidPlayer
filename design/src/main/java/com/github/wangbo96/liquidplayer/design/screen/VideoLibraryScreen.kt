@@ -1,6 +1,11 @@
 package com.github.wangbo96.liquidplayer.design.screen
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -9,11 +14,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,17 +33,20 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.PlaylistAdd
 import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.PlaylistPlay
 import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.Sort
 import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.ViewList
-import com.github.wangbo96.liquidplayer.design.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
+import com.github.wangbo96.liquidplayer.design.icons.rounded.CameraAlt
 import com.github.wangbo96.liquidplayer.design.icons.rounded.Cast
-import com.github.wangbo96.liquidplayer.design.icons.rounded.ChevronRight
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import com.github.wangbo96.liquidplayer.design.icons.rounded.DeleteOutline
 import com.github.wangbo96.liquidplayer.design.icons.rounded.DriveFileRenameOutline
@@ -52,14 +65,18 @@ import com.github.wangbo96.liquidplayer.design.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import com.github.wangbo96.liquidplayer.design.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import com.github.wangbo96.liquidplayer.design.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +94,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import coil3.compose.AsyncImage
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,6 +108,7 @@ import com.github.wangbo96.liquidplayer.design.components.LiquidAnchoredMenuItem
 import com.github.wangbo96.liquidplayer.design.components.LiquidAnchoredMenuOverlay
 import com.github.wangbo96.liquidplayer.design.components.LiquidCapsuleButton
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassCard
+import com.github.wangbo96.liquidplayer.design.components.LiquidGlassCheckbox
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassCircleActionButton
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassDivider
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassPillBadge
@@ -99,10 +119,13 @@ import com.github.wangbo96.liquidplayer.design.components.LiquidTopBar
 import com.github.wangbo96.liquidplayer.design.components.LocalLiquidModalHostState
 import com.github.wangbo96.liquidplayer.design.components.LocalMainBottomBarClearance
 import com.github.wangbo96.liquidplayer.design.components.VideoSectionSegmentedBar
+import com.github.wangbo96.liquidplayer.design.components.lazyGridDragSelect
+import com.github.wangbo96.liquidplayer.design.components.lazyListDragSelect
+import com.github.wangbo96.liquidplayer.design.components.liquidPressHighlight
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
+import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
 import com.github.wangbo96.liquidplayer.design.model.FolderItemUi
-import com.github.wangbo96.liquidplayer.design.model.FolderViewMode
 import com.github.wangbo96.liquidplayer.design.model.PlaylistUi
 import com.github.wangbo96.liquidplayer.design.model.RecentPlayUi
 import com.github.wangbo96.liquidplayer.design.model.SortDirection
@@ -114,6 +137,7 @@ import com.github.wangbo96.liquidplayer.design.model.formatDurationMs
 import com.github.wangbo96.liquidplayer.design.model.formatFileSize
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
+import com.github.wangbo96.liquidplayer.design.theme.LocalIsNight
 import com.github.wangbo96.liquidplayer.design.theme.LocalWallBackdrop
 import com.github.wangbo96.liquidplayer.design.theme.liquidText
 import com.kyant.backdrop.Backdrop
@@ -133,21 +157,18 @@ import java.util.Locale
 data class VideoLibraryUiState(
     val sectionTab: VideoSectionTab = VideoSectionTab.AllVideos,
     val viewMode: VideoViewMode = VideoViewMode.List,
-    val folderViewMode: FolderViewMode = FolderViewMode.Flat,
     val sortField: VideoSortField = VideoSortField.DateModified,
     val sortDirection: SortDirection = SortDirection.Descending,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
     val isLoading: Boolean = false,
     val hasStoragePermission: Boolean = true,
-    val hideVaultEntrance: Boolean = false,
     val recentPlays: List<RecentPlayUi> = emptyList(),
     val recentSectionExpanded: Boolean = true,
     val videos: List<VideoItemUi> = emptyList(),
     val folders: List<FolderItemUi> = emptyList(),
     val currentFolderPath: String? = null,
     val currentFolderName: String? = null,
-    val folderBreadcrumbs: List<Pair<String, String>> = emptyList(),
     val currentFolderVideos: List<VideoItemUi> = emptyList(),
     val playlists: List<PlaylistUi> = emptyList(),
     val selectedPlaylist: PlaylistUi? = null,
@@ -160,7 +181,6 @@ data class VideoLibraryUiState(
 data class VideoLibraryCallbacks(
     val onSelectSection: (VideoSectionTab) -> Unit = {},
     val onChangeViewMode: (VideoViewMode) -> Unit = {},
-    val onChangeFolderViewMode: (FolderViewMode) -> Unit = {},
     val onChangeSort: (VideoSortField, SortDirection) -> Unit = { _, _ -> },
     val onSearchActiveChange: (Boolean) -> Unit = {},
     val onSearchQueryChange: (String) -> Unit = {},
@@ -172,14 +192,22 @@ data class VideoLibraryCallbacks(
     val onPlayInBackgroundAudio: (VideoItemUi) -> Unit = {},
     val onCastVideo: (VideoItemUi) -> Unit = {},
     val onRenameVideo: (video: VideoItemUi, newName: String) -> Unit = { _, _ -> },
+    val onEditCover: (VideoItemUi) -> Unit = {},
     val onDeleteVideo: (VideoItemUi) -> Unit = {},
+    val onDeleteVideos: (List<VideoItemUi>) -> Unit = {},
     val onShareVideo: (VideoItemUi) -> Unit = {},
+    val onShareVideos: (List<VideoItemUi>) -> Unit = {},
     val onMoveToPrivateVault: (VideoItemUi) -> Unit = {},
+    val onMoveVideosToPrivateVault: (List<VideoItemUi>) -> Unit = {},
     val onAddVideoToPlaylist: (video: VideoItemUi, playlistId: Long) -> Unit = { _, _ -> },
+    val onAddVideosToPlaylist: (videos: List<VideoItemUi>, playlistId: Long) -> Unit = { _, _ -> },
+    val onCreatePlaylistAndAddVideos: (name: String, videos: List<VideoItemUi>) -> Unit = { _, _ -> },
     val onRemoveVideoFromPlaylist: (playlistId: Long, mediaKey: String) -> Unit = { _, _ -> },
+    val onRemoveVideosFromPlaylist: (playlistId: Long, mediaKeys: List<String>) -> Unit = { _, _ -> },
+    val onSelectionModeChange: (Boolean) -> Unit = {},
     val onOpenFolder: (FolderItemUi) -> Unit = {},
     val onNavigateFolderUp: () -> Unit = {},
-    val onNavigateFolderBreadcrumb: (path: String?) -> Unit = {},
+    val onMoveFolderToPrivateVault: (FolderItemUi) -> Unit = {},
     val onBlacklistFolder: (FolderItemUi) -> Unit = {},
     val onCreatePlaylist: (name: String) -> Unit = {},
     val onRenamePlaylist: (playlist: PlaylistUi, newName: String) -> Unit = { _, _ -> },
@@ -190,8 +218,8 @@ data class VideoLibraryCallbacks(
 
 /**
  * 【视频】主界面：
- * - 顶部悬浮液态顶栏支持长按标题隐藏唤醒私密保险箱，右上角提供搜索、视图切换、8 维排序与小锁入口；
- * - 顶部分段液态胶囊切换「全部视频 / 文件夹 / 片单」，支持列表/完整文件名/网格、平铺/树状目录钻取；
+ * - 顶部悬浮液态顶栏支持长按标题隐藏唤醒私密保险箱，右上角提供搜索、列表/双列网格一键切换与 8 维排序；
+ * - 顶部分段液态胶囊切换「全部视频 / 文件夹 / 片单」，文件夹默认平铺展示全部含视频目录，列表/双列网格统一作用于全部三个模块；
  * - 全部视频列表卡片严格采用 120Hz 零离屏 [LightweightGlassCard]，悬浮顶栏与分段条实时折射底部滚动画面。
  */
 @Composable
@@ -205,6 +233,8 @@ fun VideoLibraryScreen(
     val modalHost = LocalLiquidModalHostState.current
     val bottomClearance = LocalMainBottomBarClearance.current
     val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
 
     val usesRealtimeBackdrop = LocalGlassRenderTier.current.usesRealtimeBackdrop
     val wallBackdrop = LocalWallBackdrop.current
@@ -215,20 +245,115 @@ fun VideoLibraryScreen(
         emptyBackdrop()
     }
 
-    var viewMenuExpanded by remember { mutableStateOf(false) }
-    var viewMenuAnchor by remember { mutableStateOf<Rect?>(null) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuAnchor by remember { mutableStateOf<Rect?>(null) }
+
+    val selectedKeys = remember { mutableStateListOf<String>() }
+    var selectionMode by remember { mutableStateOf(false) }
 
     val inFolderDetail = state.sectionTab == VideoSectionTab.Folders && state.currentFolderPath != null
     val inPlaylistDetail = state.sectionTab == VideoSectionTab.Playlists && state.selectedPlaylist != null
 
+    val displayedVideos = when {
+        !state.hasStoragePermission -> emptyList()
+        inFolderDetail -> state.currentFolderVideos
+        inPlaylistDetail -> state.selectedPlaylistVideos
+        state.sectionTab == VideoSectionTab.AllVideos || state.isSearchActive -> state.videos
+        else -> emptyList()
+    }
+
+    val selectedKeySet = selectedKeys.toSet()
+    val selectedVideos = if (selectionMode && selectedKeySet.isNotEmpty()) {
+        displayedVideos.filter { it.mediaKey in selectedKeySet }
+    } else {
+        emptyList()
+    }
+    val selectedTotalSizeBytes = selectedVideos.sumOf { it.sizeBytes }
+    val allSelected = displayedVideos.isNotEmpty() && selectedVideos.size == displayedVideos.size
+
+    fun exitSelectionMode() {
+        selectionMode = false
+        selectedKeys.clear()
+    }
+
+    fun toggleSelect(mediaKey: String) {
+        if (mediaKey in selectedKeys) {
+            selectedKeys.remove(mediaKey)
+            if (selectedKeys.isEmpty()) {
+                selectionMode = false
+            }
+        } else {
+            selectedKeys.add(mediaKey)
+        }
+    }
+
+    fun enterSelectionMode() {
+        if (!selectionMode) {
+            selectionMode = true
+        }
+    }
+
+    fun replaceSelection(newKeys: Set<String>) {
+        selectedKeys.clear()
+        selectedKeys.addAll(newKeys)
+    }
+
+    // 切换分段、目录层级、片单或搜索状态时自动退出多选，避免跨列表残留选中项
+    LaunchedEffect(state.sectionTab, state.currentFolderPath, state.selectedPlaylist?.id, state.isSearchActive) {
+        if (selectionMode) {
+            exitSelectionMode()
+        }
+    }
+
+    // 当前列表变更时（删除、移入保险箱或被黑名单过滤），及时剔除失效的选中项
+    LaunchedEffect(displayedVideos) {
+        if (selectionMode) {
+            val validKeys = displayedVideos.mapTo(HashSet()) { it.mediaKey }
+            selectedKeys.removeAll { it !in validKeys }
+            if (displayedVideos.isEmpty()) {
+                selectionMode = false
+            }
+        }
+    }
+
+    // 通知主壳在多选模式下收起底部导航胶囊，为批量操作条让出底部位置
+    LaunchedEffect(selectionMode) {
+        callbacks.onSelectionModeChange(selectionMode)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            callbacks.onSelectionModeChange(false)
+        }
+    }
+
+    // 多选态优先响应系统返回键退出多选
+    BackHandler(enabled = selectionMode) {
+        exitSelectionMode()
+    }
+
     val topTitle = when {
+        selectionMode -> liquidText("已选择 ${selectedVideos.size} 项", "${selectedVideos.size} Selected")
         inFolderDetail -> state.currentFolderName ?: liquidText("文件夹", "Folder")
         inPlaylistDetail -> state.selectedPlaylist?.name ?: liquidText("片单", "Playlist")
         else -> "Liquid Player"
     }
     val topSubtitle = when {
+        selectionMode -> if (selectedVideos.isNotEmpty()) {
+            liquidText(
+                "共 ${displayedVideos.size} 个 · ${formatFileSize(selectedTotalSizeBytes)}",
+                "${displayedVideos.size} total · ${formatFileSize(selectedTotalSizeBytes)}",
+            )
+        } else if (state.viewMode == VideoViewMode.Grid) {
+            liquidText(
+                "横向滑动或长按拖动可连续多选",
+                "Swipe across or hold & drag to multi-select",
+            )
+        } else {
+            liquidText(
+                "沿左侧复选框滑动或长按拖动可连选",
+                "Slide checkboxes or hold & drag to multi-select",
+            )
+        }
         inFolderDetail -> liquidText(
             "${state.currentFolderVideos.size} 个视频",
             "${state.currentFolderVideos.size} videos",
@@ -320,6 +445,14 @@ fun VideoLibraryScreen(
                 },
             )
             VideoActionRow(
+                icon = Icons.Rounded.CameraAlt,
+                label = liquidText("调整封面", "Adjust Cover"),
+                onClick = {
+                    dismiss()
+                    callbacks.onEditCover(video)
+                },
+            )
+            VideoActionRow(
                 icon = Icons.Rounded.DriveFileRenameOutline,
                 label = liquidText("重命名", "Rename"),
                 onClick = {
@@ -392,6 +525,14 @@ fun VideoLibraryScreen(
                 },
             )
             VideoActionRow(
+                icon = Icons.Rounded.Lock,
+                label = liquidText("移入私密文件夹", "Move to Private Folder"),
+                onClick = {
+                    dismiss()
+                    callbacks.onMoveFolderToPrivateVault(folder)
+                },
+            )
+            VideoActionRow(
                 icon = Icons.Rounded.VisibilityOff,
                 label = liquidText("加入黑名单（隐藏文件夹）", "Hide Folder (Blacklist)"),
                 danger = true,
@@ -457,8 +598,8 @@ fun VideoLibraryScreen(
                 .fillMaxSize()
                 .then(if (listBackdrop != null) Modifier.layerBackdrop(listBackdrop) else Modifier),
         ) {
-            val topContentPad = if (inFolderDetail || inPlaylistDetail || state.isSearchActive) 108.dp else 160.dp
-            val bottomContentPad = bottomClearance + 24.dp
+            val topContentPad = if (inFolderDetail || inPlaylistDetail || state.isSearchActive || selectionMode) 108.dp else 160.dp
+            val bottomContentPad = if (selectionMode) navBarBottomDp + 104.dp else bottomClearance + 24.dp
 
             when {
                 !state.hasStoragePermission -> {
@@ -475,15 +616,18 @@ fun VideoLibraryScreen(
 
                 inFolderDetail -> {
                     FolderDetailContent(
-                        state = state,
+                        videos = state.currentFolderVideos,
+                        viewMode = state.viewMode,
+                        selectionMode = selectionMode,
+                        selectedKeys = selectedKeySet,
                         topPadding = topContentPad,
                         bottomPadding = bottomContentPad,
                         thumbnailContent = thumbnailContent,
-                        onOpenFolder = callbacks.onOpenFolder,
-                        onFolderMore = { folder -> openFolderActionsSheet(folder) },
-                        onNavigateBreadcrumb = callbacks.onNavigateFolderBreadcrumb,
                         onPlayVideo = { video -> callbacks.onPlayVideo(video, state.currentFolderVideos) },
                         onVideoMore = { video -> openVideoActionsSheet(video, state.currentFolderVideos) },
+                        onToggleSelect = { video -> toggleSelect(video.mediaKey) },
+                        onEnterSelectionMode = ::enterSelectionMode,
+                        onSelectionChange = ::replaceSelection,
                     )
                 }
 
@@ -492,6 +636,8 @@ fun VideoLibraryScreen(
                     PlaylistDetailContent(
                         videos = state.selectedPlaylistVideos,
                         viewMode = state.viewMode,
+                        selectionMode = selectionMode,
+                        selectedKeys = selectedKeySet,
                         topPadding = topContentPad,
                         bottomPadding = bottomContentPad,
                         thumbnailContent = thumbnailContent,
@@ -499,18 +645,26 @@ fun VideoLibraryScreen(
                         onVideoMore = { video ->
                             openVideoActionsSheet(video, state.selectedPlaylistVideos, playlistIdContext = playlist.id)
                         },
+                        onToggleSelect = { video -> toggleSelect(video.mediaKey) },
+                        onEnterSelectionMode = ::enterSelectionMode,
+                        onSelectionChange = ::replaceSelection,
                     )
                 }
 
                 state.sectionTab == VideoSectionTab.AllVideos || state.isSearchActive -> {
                     AllVideosSectionContent(
                         state = state,
+                        selectionMode = selectionMode,
+                        selectedKeys = selectedKeySet,
                         topPadding = topContentPad,
                         bottomPadding = bottomContentPad,
                         thumbnailContent = thumbnailContent,
                         onToggleRecentExpanded = callbacks.onToggleRecentExpanded,
                         onPlayVideo = { video -> callbacks.onPlayVideo(video, state.videos) },
                         onVideoMore = { video -> openVideoActionsSheet(video, state.videos) },
+                        onToggleSelect = { video -> toggleSelect(video.mediaKey) },
+                        onEnterSelectionMode = ::enterSelectionMode,
+                        onSelectionChange = ::replaceSelection,
                         onRefresh = callbacks.onRefresh,
                     )
                 }
@@ -518,7 +672,7 @@ fun VideoLibraryScreen(
                 state.sectionTab == VideoSectionTab.Folders -> {
                     FoldersSectionContent(
                         folders = state.folders,
-                        folderViewMode = state.folderViewMode,
+                        viewMode = state.viewMode,
                         topPadding = topContentPad,
                         bottomPadding = bottomContentPad,
                         thumbnailContent = thumbnailContent,
@@ -531,6 +685,7 @@ fun VideoLibraryScreen(
                 state.sectionTab == VideoSectionTab.Playlists -> {
                     PlaylistsSectionContent(
                         playlists = state.playlists,
+                        viewMode = state.viewMode,
                         topPadding = topContentPad,
                         bottomPadding = bottomContentPad,
                         thumbnailContent = thumbnailContent,
@@ -561,7 +716,27 @@ fun VideoLibraryScreen(
                 .fillMaxWidth()
                 .align(Alignment.TopCenter),
         ) {
-            if (state.isSearchActive) {
+            if (selectionMode) {
+                LiquidTopBar(
+                    title = topTitle,
+                    subtitle = topSubtitle,
+                    onBackClick = ::exitSelectionMode,
+                    actions = {
+                        SelectAllTopBarAction(
+                            allSelected = allSelected,
+                            onClick = {
+                                if (allSelected) {
+                                    selectedKeys.clear()
+                                } else {
+                                    selectedKeys.clear()
+                                    selectedKeys.addAll(displayedVideos.map { it.mediaKey })
+                                }
+                            },
+                        )
+                    },
+                    backdrop = chromeBackdrop,
+                )
+            } else if (state.isSearchActive) {
                 LiquidTopBar(
                     titleContent = {
                         BasicTextField(
@@ -606,6 +781,17 @@ fun VideoLibraryScreen(
                                 useGlassBackground = false,
                             )
                         }
+                        if (displayedVideos.isNotEmpty()) {
+                            LiquidIconButton(
+                                icon = Icons.Rounded.Checklist,
+                                contentDescription = liquidText("多选批量管理", "Multi-select"),
+                                onClick = { selectionMode = true },
+                                size = 34.dp,
+                                touchMinSize = 40.dp,
+                                iconSize = 18.dp,
+                                useGlassBackground = false,
+                            )
+                        }
                     },
                     wrapTitleInCapsule = true,
                     backdrop = chromeBackdrop,
@@ -625,6 +811,17 @@ fun VideoLibraryScreen(
                         else -> null
                     },
                     actions = {
+                        if (displayedVideos.isNotEmpty()) {
+                            LiquidIconButton(
+                                icon = Icons.Rounded.Checklist,
+                                contentDescription = liquidText("多选批量管理", "Multi-select"),
+                                onClick = { selectionMode = true },
+                                size = 38.dp,
+                                touchMinSize = 40.dp,
+                                iconSize = 19.dp,
+                                useGlassBackground = false,
+                            )
+                        }
                         LiquidIconButton(
                             icon = Icons.Rounded.Search,
                             contentDescription = liquidText("搜索视频", "Search"),
@@ -635,16 +832,28 @@ fun VideoLibraryScreen(
                             useGlassBackground = false,
                         )
                         LiquidIconButton(
-                            icon = if (state.viewMode == VideoViewMode.Grid) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList,
-                            contentDescription = liquidText("切换视图", "View Mode"),
-                            onClick = { viewMenuExpanded = true },
+                            icon = if (state.viewMode == VideoViewMode.Grid) {
+                                Icons.AutoMirrored.Rounded.ViewList
+                            } else {
+                                Icons.Rounded.GridView
+                            },
+                            contentDescription = if (state.viewMode == VideoViewMode.Grid) {
+                                liquidText("切换为列表视图", "Switch to List View")
+                            } else {
+                                liquidText("切换为双列网格", "Switch to Grid View")
+                            },
+                            onClick = {
+                                val nextMode = if (state.viewMode == VideoViewMode.Grid) {
+                                    VideoViewMode.List
+                                } else {
+                                    VideoViewMode.Grid
+                                }
+                                callbacks.onChangeViewMode(nextMode)
+                            },
                             size = 38.dp,
                             touchMinSize = 40.dp,
                             iconSize = 19.dp,
                             useGlassBackground = false,
-                            modifier = Modifier.onGloballyPositioned { coords ->
-                                if (coords.isAttached) viewMenuAnchor = coords.boundsInRoot()
-                            },
                         )
                         LiquidIconButton(
                             icon = Icons.AutoMirrored.Rounded.Sort,
@@ -658,24 +867,13 @@ fun VideoLibraryScreen(
                                 if (coords.isAttached) sortMenuAnchor = coords.boundsInRoot()
                             },
                         )
-                        if (!state.hideVaultEntrance && !inFolderDetail && !inPlaylistDetail) {
-                            LiquidIconButton(
-                                icon = Icons.Rounded.Lock,
-                                contentDescription = liquidText("私密视频保险箱", "Private Vault"),
-                                onClick = callbacks.onOpenPrivateVault,
-                                size = 38.dp,
-                                touchMinSize = 40.dp,
-                                iconSize = 18.dp,
-                                useGlassBackground = false,
-                            )
-                        }
                     },
                     backdrop = chromeBackdrop,
                 )
             }
 
             // 顶部分段胶囊切换条：「全部视频 / 文件夹 / 片单」
-            if (!inFolderDetail && !inPlaylistDetail && !state.isSearchActive) {
+            if (!inFolderDetail && !inPlaylistDetail && !state.isSearchActive && !selectionMode) {
                 VideoSectionSegmentedBar(
                     selectedSection = state.sectionTab,
                     onSelectSection = callbacks.onSelectSection,
@@ -684,57 +882,84 @@ fun VideoLibraryScreen(
                 )
             }
         }
-    }
 
-    // 视图切换锚点菜单
-    LiquidAnchoredMenuOverlay(
-        expanded = viewMenuExpanded,
-        anchorBounds = viewMenuAnchor,
-        onDismiss = { viewMenuExpanded = false },
-    ) { dismiss ->
-        LiquidAnchoredMenuHeader(title = liquidText("视频列表视图", "Video Layout"))
-        LiquidAnchoredMenuItem(
-            text = liquidText("标准列表", "List"),
-            selected = state.viewMode == VideoViewMode.List,
-            onClick = {
-                dismiss()
-                callbacks.onChangeViewMode(VideoViewMode.List)
-            },
-        )
-        LiquidAnchoredMenuItem(
-            text = liquidText("列表（完整文件名）", "List (Full Filename)"),
-            selected = state.viewMode == VideoViewMode.ListFullName,
-            onClick = {
-                dismiss()
-                callbacks.onChangeViewMode(VideoViewMode.ListFullName)
-            },
-        )
-        LiquidAnchoredMenuItem(
-            text = liquidText("双列网格", "Grid"),
-            selected = state.viewMode == VideoViewMode.Grid,
-            onClick = {
-                dismiss()
-                callbacks.onChangeViewMode(VideoViewMode.Grid)
-            },
-        )
-        LiquidAnchoredMenuDivider()
-        LiquidAnchoredMenuHeader(title = liquidText("文件夹结构", "Folder Structure"))
-        LiquidAnchoredMenuItem(
-            text = liquidText("平铺文件夹", "Flat Folders"),
-            selected = state.folderViewMode == FolderViewMode.Flat,
-            onClick = {
-                dismiss()
-                callbacks.onChangeFolderViewMode(FolderViewMode.Flat)
-            },
-        )
-        LiquidAnchoredMenuItem(
-            text = liquidText("树状分层目录", "Tree Hierarchy"),
-            selected = state.folderViewMode == FolderViewMode.Tree,
-            onClick = {
-                dismiss()
-                callbacks.onChangeFolderViewMode(FolderViewMode.Tree)
-            },
-        )
+        // 3. 底部悬浮多选批量操作胶囊（加入或移出片单 / 移入保险箱 / 分享 / 删除）
+        AnimatedVisibility(
+            visible = selectionMode && selectedVideos.isNotEmpty(),
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            val activePlaylistId = if (inPlaylistDetail) state.selectedPlaylist?.id else null
+            val addToPlaylistSubtitle = liquidText(
+                "已选择 ${selectedVideos.size} 个视频",
+                "${selectedVideos.size} videos selected",
+            )
+            VideoSelectionActionBar(
+                inPlaylistDetail = activePlaylistId != null,
+                backdrop = chromeBackdrop,
+                onPlaylistAction = {
+                    val targets = selectedVideos
+                    if (activePlaylistId != null) {
+                        callbacks.onRemoveVideosFromPlaylist(activePlaylistId, targets.map { it.mediaKey })
+                        exitSelectionMode()
+                    } else {
+                        openAddToPlaylistSheet(
+                            modalHost = modalHost,
+                            playlists = state.playlists,
+                            subtitle = addToPlaylistSubtitle,
+                            onSelectPlaylist = { pid ->
+                                callbacks.onAddVideosToPlaylist(targets, pid)
+                                exitSelectionMode()
+                            },
+                            onCreateNew = {
+                                coroutineScope.launch {
+                                    val res = modalHost.requestTextInput(
+                                        title = "新建片单",
+                                        confirmLabel = "创建并加入",
+                                        dismissLabel = "取消",
+                                        placeholder = "请输入片单名称",
+                                        validator = { if (it.isBlank()) "名称不能为空" else null },
+                                    )
+                                    if (res is LiquidTextInputResult.Confirmed) {
+                                        callbacks.onCreatePlaylistAndAddVideos(res.value.trim(), targets)
+                                        exitSelectionMode()
+                                    }
+                                }
+                            },
+                        )
+                    }
+                },
+                onMoveToVault = {
+                    val targets = selectedVideos
+                    callbacks.onMoveVideosToPrivateVault(targets)
+                    exitSelectionMode()
+                },
+                onShare = {
+                    val targets = selectedVideos
+                    callbacks.onShareVideos(targets)
+                    exitSelectionMode()
+                },
+                onDelete = {
+                    val targets = selectedVideos
+                    coroutineScope.launch {
+                        val confirm = modalHost.showAlert(
+                            title = "确认删除视频",
+                            message = "即将删除选中的 ${targets.size} 个视频，此操作不可撤销。",
+                            confirmLabel = "删除",
+                            dismissLabel = "取消",
+                        )
+                        if (confirm == LiquidAlertResult.Confirmed) {
+                            callbacks.onDeleteVideos(targets)
+                            exitSelectionMode()
+                        }
+                    }
+                },
+            )
+        }
     }
 
     // 8 维排序锚点菜单
@@ -790,12 +1015,17 @@ private fun sortFieldLabel(field: VideoSortField): String = when (field) {
 @Composable
 private fun AllVideosSectionContent(
     state: VideoLibraryUiState,
+    selectionMode: Boolean,
+    selectedKeys: Set<String>,
     topPadding: androidx.compose.ui.unit.Dp,
     bottomPadding: androidx.compose.ui.unit.Dp,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
     onToggleRecentExpanded: () -> Unit,
     onPlayVideo: (VideoItemUi) -> Unit,
     onVideoMore: (VideoItemUi) -> Unit,
+    onToggleSelect: (VideoItemUi) -> Unit,
+    onEnterSelectionMode: () -> Unit,
+    onSelectionChange: (Set<String>) -> Unit,
     onRefresh: () -> Unit,
 ) {
     if (state.videos.isEmpty()) {
@@ -818,11 +1048,14 @@ private fun AllVideosSectionContent(
         return
     }
 
-    val showRecentStrip = state.recentPlays.isNotEmpty() && !state.isSearchActive
+    val showRecentStrip = state.recentPlays.isNotEmpty() && !state.isSearchActive && !selectionMode
+    val orderedKeys = remember(state.videos) { state.videos.map { it.mediaKey } }
     if (state.viewMode == VideoViewMode.Grid) {
         val screenWidthDp = LocalConfiguration.current.screenWidthDp
         val columns = if (screenWidthDp >= 640) 3 else 2
+        val gridState = rememberLazyGridState()
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(columns),
             contentPadding = PaddingValues(
                 start = 16.dp,
@@ -832,7 +1065,18 @@ private fun AllVideosSectionContent(
             ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .lazyGridDragSelect(
+                    gridState = gridState,
+                    orderedKeys = orderedKeys,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedKeys,
+                    onEnterSelectionMode = onEnterSelectionMode,
+                    onSelectionChange = onSelectionChange,
+                    topAutoScrollThreshold = topPadding + 36.dp,
+                    bottomAutoScrollThreshold = bottomPadding + 36.dp,
+                ),
         ) {
             if (showRecentStrip) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "recent_strip_grid") {
@@ -846,17 +1090,24 @@ private fun AllVideosSectionContent(
                 }
             }
             items(items = state.videos, key = { it.mediaKey }) { video ->
+                val isSelected = video.mediaKey in selectedKeys
                 VideoGridCard(
                     video = video,
+                    selectionMode = selectionMode,
+                    selected = isSelected,
                     thumbnailContent = thumbnailContent,
-                    onClick = { onPlayVideo(video) },
+                    onClick = {
+                        if (selectionMode) onToggleSelect(video) else onPlayVideo(video)
+                    },
                     onMoreClick = { onVideoMore(video) },
+                    onToggleSelect = { onToggleSelect(video) },
                 )
             }
         }
     } else {
-        val showFullName = state.viewMode == VideoViewMode.ListFullName
+        val listState = rememberLazyListState()
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -864,7 +1115,18 @@ private fun AllVideosSectionContent(
                 bottom = bottomPadding,
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .lazyListDragSelect(
+                    listState = listState,
+                    orderedKeys = orderedKeys,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedKeys,
+                    onEnterSelectionMode = onEnterSelectionMode,
+                    onSelectionChange = onSelectionChange,
+                    topAutoScrollThreshold = topPadding + 36.dp,
+                    bottomAutoScrollThreshold = bottomPadding + 36.dp,
+                ),
         ) {
             if (showRecentStrip) {
                 item(key = "recent_strip_list") {
@@ -878,12 +1140,17 @@ private fun AllVideosSectionContent(
                 }
             }
             items(items = state.videos, key = { it.mediaKey }) { video ->
+                val isSelected = video.mediaKey in selectedKeys
                 VideoListCard(
                     video = video,
-                    showFullName = showFullName,
+                    selectionMode = selectionMode,
+                    selected = isSelected,
                     thumbnailContent = thumbnailContent,
-                    onClick = { onPlayVideo(video) },
+                    onClick = {
+                        if (selectionMode) onToggleSelect(video) else onPlayVideo(video)
+                    },
                     onMoreClick = { onVideoMore(video) },
+                    onToggleSelect = { onToggleSelect(video) },
                 )
             }
         }
@@ -983,23 +1250,34 @@ private fun CollapsibleRecentPlaysSection(
 @Composable
 private fun VideoListCard(
     video: VideoItemUi,
-    showFullName: Boolean,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
     onClick: () -> Unit,
     onMoreClick: () -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onToggleSelect: (() -> Unit)? = null,
 ) {
     val colors = LiquidPlayerTheme.colors
     LightweightGlassCard(
         shape = ContinuousRoundedCornerShape(18.dp),
+        selected = selected,
         contentPadding = PaddingValues(10.dp),
         onClick = onClick,
-        onLongClick = onMoreClick,
+        onLongClick = if (selectionMode) null else onLongClick,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (selectionMode) {
+                LiquidGlassCheckbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect?.invoke() },
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             VideoThumbnailBox(
                 uri = video.thumbnailUri ?: video.contentUri,
                 durationMs = video.durationMs,
@@ -1007,17 +1285,17 @@ private fun VideoListCard(
                 resolutionLabel = video.resolutionLabel,
                 thumbnailContent = thumbnailContent,
                 modifier = Modifier
-                    .width(116.dp)
+                    .width(if (selectionMode) 104.dp else 116.dp)
                     .aspectRatio(16f / 9f),
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (showFullName) video.fileName else video.title,
+                    text = video.title,
                     color = colors.textPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = if (showFullName) 3 else 2,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     lineHeight = 19.sp,
                 )
@@ -1047,16 +1325,18 @@ private fun VideoListCard(
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(6.dp))
-            LiquidGlassCircleActionButton(
-                onClick = onMoreClick,
-                size = 34.dp,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = liquidText("更多操作", "More"),
-                    modifier = Modifier.size(18.dp),
-                )
+            if (!selectionMode) {
+                Spacer(modifier = Modifier.width(6.dp))
+                LiquidGlassCircleActionButton(
+                    onClick = onMoreClick,
+                    size = 34.dp,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = liquidText("更多操作", "More"),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -1068,26 +1348,59 @@ private fun VideoGridCard(
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
     onClick: () -> Unit,
     onMoreClick: () -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onToggleSelect: (() -> Unit)? = null,
 ) {
     val colors = LiquidPlayerTheme.colors
     LightweightGlassCard(
         shape = ContinuousRoundedCornerShape(18.dp),
+        selected = selected,
         contentPadding = PaddingValues(8.dp),
         onClick = onClick,
-        onLongClick = onMoreClick,
+        onLongClick = if (selectionMode) null else onLongClick,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            VideoThumbnailBox(
-                uri = video.thumbnailUri ?: video.contentUri,
-                durationMs = video.durationMs,
-                progressFraction = video.progressFraction,
-                resolutionLabel = video.resolutionLabel,
-                thumbnailContent = thumbnailContent,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f),
-            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                VideoThumbnailBox(
+                    uri = video.thumbnailUri ?: video.contentUri,
+                    durationMs = video.durationMs,
+                    progressFraction = video.progressFraction,
+                    resolutionLabel = video.resolutionLabel,
+                    thumbnailContent = thumbnailContent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f),
+                )
+                if (selectionMode) {
+                    val isNight = LocalIsNight.current
+                    // 未选中时叠加柔和底衬，保障浅色/深色模式下复选框在暗/亮画面上均清晰可辨
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!selected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isNight) Color.Black.copy(alpha = 0.45f)
+                                        else Color.White.copy(alpha = 0.72f),
+                                    ),
+                            )
+                        }
+                        LiquidGlassCheckbox(
+                            checked = selected,
+                            onCheckedChange = { onToggleSelect?.invoke() },
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1111,15 +1424,17 @@ private fun VideoGridCard(
                         maxLines = 1,
                     )
                 }
-                LiquidGlassCircleActionButton(
-                    onClick = onMoreClick,
-                    size = 30.dp,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = liquidText("更多操作", "More"),
-                        modifier = Modifier.size(16.dp),
-                    )
+                if (!selectionMode) {
+                    LiquidGlassCircleActionButton(
+                        onClick = onMoreClick,
+                        size = 30.dp,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = liquidText("更多操作", "More"),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1129,7 +1444,7 @@ private fun VideoGridCard(
 @Composable
 private fun FoldersSectionContent(
     folders: List<FolderItemUi>,
-    folderViewMode: FolderViewMode,
+    viewMode: VideoViewMode,
     topPadding: androidx.compose.ui.unit.Dp,
     bottomPadding: androidx.compose.ui.unit.Dp,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
@@ -1149,19 +1464,39 @@ private fun FoldersSectionContent(
         return
     }
 
-    LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        items(items = folders, key = { it.path }) { folder ->
-            FolderRowCard(
-                folder = folder,
-                isTreeMode = folderViewMode == FolderViewMode.Tree,
-                thumbnailContent = thumbnailContent,
-                onClick = { onOpenFolder(folder) },
-                onMoreClick = { onFolderMore(folder) },
-            )
+    if (viewMode == VideoViewMode.Grid) {
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+        val columns = if (screenWidthDp >= 640) 3 else 2
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(items = folders, key = { it.path }) { folder ->
+                FolderGridCard(
+                    folder = folder,
+                    thumbnailContent = thumbnailContent,
+                    onClick = { onOpenFolder(folder) },
+                    onMoreClick = { onFolderMore(folder) },
+                )
+            }
+        }
+    } else {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(items = folders, key = { it.path }) { folder ->
+                FolderRowCard(
+                    folder = folder,
+                    thumbnailContent = thumbnailContent,
+                    onClick = { onOpenFolder(folder) },
+                    onMoreClick = { onFolderMore(folder) },
+                )
+            }
         }
     }
 }
@@ -1169,12 +1504,14 @@ private fun FoldersSectionContent(
 @Composable
 private fun FolderRowCard(
     folder: FolderItemUi,
-    isTreeMode: Boolean,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
     onClick: () -> Unit,
     onMoreClick: () -> Unit,
 ) {
     val colors = LiquidPlayerTheme.colors
+    val showRelativePath = folder.relativePath.isNotBlank() &&
+        !folder.relativePath.equals(folder.name, ignoreCase = true)
+
     LightweightGlassCard(
         shape = ContinuousRoundedCornerShape(18.dp),
         contentPadding = PaddingValues(12.dp),
@@ -1211,11 +1548,7 @@ private fun FolderRowCard(
                     )
                 }
                 Icon(
-                    imageVector = if (isTreeMode && folder.subFolderCount > 0) {
-                        Icons.Rounded.AccountTree
-                    } else {
-                        Icons.Rounded.Folder
-                    },
+                    imageVector = Icons.Rounded.Folder,
                     contentDescription = null,
                     tint = if (!folder.coverVideoUri.isNullOrBlank()) {
                         Color.White
@@ -1235,13 +1568,19 @@ private fun FolderRowCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                if (showRelativePath) {
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Text(
+                        text = folder.relativePath,
+                        color = colors.textSecondary.copy(alpha = 0.8f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
                 val info = buildString {
                     append(liquidText("${folder.videoCount} 个视频", "${folder.videoCount} videos"))
-                    if (folder.subFolderCount > 0) {
-                        append(" · ")
-                        append(liquidText("${folder.subFolderCount} 个子目录", "${folder.subFolderCount} folders"))
-                    }
                     if (folder.totalSizeBytes > 0L) {
                         append(" · ")
                         append(formatFileSize(folder.totalSizeBytes))
@@ -1270,78 +1609,451 @@ private fun FolderRowCard(
 }
 
 @Composable
-private fun FolderDetailContent(
-    state: VideoLibraryUiState,
-    topPadding: androidx.compose.ui.unit.Dp,
-    bottomPadding: androidx.compose.ui.unit.Dp,
+private fun FolderGridCard(
+    folder: FolderItemUi,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
-    onOpenFolder: (FolderItemUi) -> Unit,
-    onFolderMore: (FolderItemUi) -> Unit,
-    onNavigateBreadcrumb: (String?) -> Unit,
-    onPlayVideo: (VideoItemUi) -> Unit,
-    onVideoMore: (VideoItemUi) -> Unit,
+    onClick: () -> Unit,
+    onMoreClick: () -> Unit,
 ) {
     val colors = LiquidPlayerTheme.colors
-    val subFolders = if (state.folderViewMode == FolderViewMode.Tree) state.folders else emptyList()
-    val showFullName = state.viewMode == VideoViewMode.ListFullName
+    val hasCover = !folder.coverVideoUri.isNullOrBlank()
+    val showRelativePath = folder.relativePath.isNotBlank() &&
+        !folder.relativePath.equals(folder.name, ignoreCase = true)
 
-    LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize(),
+    LightweightGlassCard(
+        shape = ContinuousRoundedCornerShape(18.dp),
+        contentPadding = PaddingValues(8.dp),
+        onClick = onClick,
+        onLongClick = onMoreClick,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        // 树状面包屑导航栏
-        if (state.folderBreadcrumbs.isNotEmpty()) {
-            item(key = "folder_breadcrumbs") {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                ) {
-                    item {
-                        LiquidGlassPillBadge(
-                            text = liquidText("根目录", "Root"),
-                            modifier = Modifier.clickable { onNavigateBreadcrumb(null) },
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(ContinuousRoundedCornerShape(12.dp))
+                    .background(colors.primaryContainer.copy(alpha = 0.55f)),
+            ) {
+                if (hasCover) {
+                    if (thumbnailContent != null) {
+                        thumbnailContent(folder.coverVideoUri, Modifier.fillMaxSize())
+                    } else {
+                        AsyncImage(
+                            model = folder.coverVideoUri,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    items(state.folderBreadcrumbs) { (path, label) ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            LiquidGlassPillBadge(
-                                text = label,
-                                modifier = Modifier.clickable { onNavigateBreadcrumb(path) },
-                            )
-                        }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.30f)),
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = if (hasCover) Color.White else colors.onPrimaryContainer,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .align(Alignment.Center),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                        .clip(ContinuousRoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = liquidText("${folder.videoCount} 个视频", "${folder.videoCount} videos"),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = folder.name,
+                        color = colors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val subtitle = when {
+                        showRelativePath -> folder.relativePath
+                        folder.totalSizeBytes > 0L -> formatFileSize(folder.totalSizeBytes)
+                        else -> formatDurationMs(folder.totalDurationMs)
                     }
+                    Text(
+                        text = subtitle,
+                        color = colors.textSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                LiquidGlassCircleActionButton(
+                    onClick = onMoreClick,
+                    size = 30.dp,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = liquidText("文件夹选项", "Folder Options"),
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
         }
+    }
+}
 
-        if (subFolders.isNotEmpty()) {
-            items(items = subFolders, key = { "sub_${it.path}" }) { subFolder ->
-                FolderRowCard(
-                    folder = subFolder,
-                    isTreeMode = true,
+@Composable
+private fun FolderDetailContent(
+    videos: List<VideoItemUi>,
+    viewMode: VideoViewMode,
+    selectionMode: Boolean,
+    selectedKeys: Set<String>,
+    topPadding: androidx.compose.ui.unit.Dp,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+    thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
+    onPlayVideo: (VideoItemUi) -> Unit,
+    onVideoMore: (VideoItemUi) -> Unit,
+    onToggleSelect: (VideoItemUi) -> Unit,
+    onEnterSelectionMode: () -> Unit,
+    onSelectionChange: (Set<String>) -> Unit,
+) {
+    if (videos.isEmpty()) {
+        EmptyLibraryPlaceholder(
+            icon = Icons.Rounded.FolderOff,
+            title = liquidText("该文件夹内暂无视频", "No Videos in Folder"),
+            subtitle = liquidText("当前目录下没有可播放的视频文件", "No playable videos found here"),
+            actionLabel = null,
+            onAction = null,
+            topPadding = topPadding,
+        )
+        return
+    }
+
+    val orderedKeys = remember(videos) { videos.map { it.mediaKey } }
+    if (viewMode == VideoViewMode.Grid) {
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+        val columns = if (screenWidthDp >= 640) 3 else 2
+        val gridState = rememberLazyGridState()
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Fixed(columns),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .lazyGridDragSelect(
+                    gridState = gridState,
+                    orderedKeys = orderedKeys,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedKeys,
+                    onEnterSelectionMode = onEnterSelectionMode,
+                    onSelectionChange = onSelectionChange,
+                    topAutoScrollThreshold = topPadding + 36.dp,
+                    bottomAutoScrollThreshold = bottomPadding + 36.dp,
+                ),
+        ) {
+            items(items = videos, key = { it.mediaKey }) { video ->
+                val isSelected = video.mediaKey in selectedKeys
+                VideoGridCard(
+                    video = video,
+                    selectionMode = selectionMode,
+                    selected = isSelected,
                     thumbnailContent = thumbnailContent,
-                    onClick = { onOpenFolder(subFolder) },
-                    onMoreClick = { onFolderMore(subFolder) },
+                    onClick = {
+                        if (selectionMode) onToggleSelect(video) else onPlayVideo(video)
+                    },
+                    onMoreClick = { onVideoMore(video) },
+                    onToggleSelect = { onToggleSelect(video) },
                 )
             }
         }
+    } else {
+        val listState = rememberLazyListState()
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .lazyListDragSelect(
+                    listState = listState,
+                    orderedKeys = orderedKeys,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedKeys,
+                    onEnterSelectionMode = onEnterSelectionMode,
+                    onSelectionChange = onSelectionChange,
+                    topAutoScrollThreshold = topPadding + 36.dp,
+                    bottomAutoScrollThreshold = bottomPadding + 36.dp,
+                ),
+        ) {
+            items(items = videos, key = { it.mediaKey }) { video ->
+                val isSelected = video.mediaKey in selectedKeys
+                VideoListCard(
+                    video = video,
+                    selectionMode = selectionMode,
+                    selected = isSelected,
+                    thumbnailContent = thumbnailContent,
+                    onClick = {
+                        if (selectionMode) onToggleSelect(video) else onPlayVideo(video)
+                    },
+                    onMoreClick = { onVideoMore(video) },
+                    onToggleSelect = { onToggleSelect(video) },
+                )
+            }
+        }
+    }
+}
 
-        items(items = state.currentFolderVideos, key = { it.mediaKey }) { video ->
-            VideoListCard(
-                video = video,
-                showFullName = showFullName,
-                thumbnailContent = thumbnailContent,
-                onClick = { onPlayVideo(video) },
-                onMoreClick = { onVideoMore(video) },
-            )
+@Composable
+private fun CreatePlaylistBannerCard(
+    onCreatePlaylist: () -> Unit,
+) {
+    val colors = LiquidPlayerTheme.colors
+    LightweightGlassCard(
+        shape = ContinuousRoundedCornerShape(18.dp),
+        contentPadding = PaddingValues(14.dp),
+        onClick = onCreatePlaylist,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(ContinuousRoundedCornerShape(14.dp))
+                    .background(colors.primaryContainer.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    tint = colors.onPrimaryContainer,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = liquidText("新建片单", "Create Playlist"),
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = liquidText("整理你的追剧合集、学习课程或收藏影片", "Organize favorite movies and courses"),
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistRowCard(
+    playlist: PlaylistUi,
+    thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
+    onClick: () -> Unit,
+    onMoreClick: () -> Unit,
+) {
+    val colors = LiquidPlayerTheme.colors
+    LightweightGlassCard(
+        shape = ContinuousRoundedCornerShape(18.dp),
+        contentPadding = PaddingValues(12.dp),
+        onClick = onClick,
+        onLongClick = onMoreClick,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(ContinuousRoundedCornerShape(14.dp))
+                    .background(colors.primaryContainer.copy(alpha = 0.6f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!playlist.coverVideoUri.isNullOrBlank()) {
+                    if (thumbnailContent != null) {
+                        thumbnailContent(playlist.coverVideoUri, Modifier.fillMaxSize())
+                    } else {
+                        AsyncImage(
+                            model = playlist.coverVideoUri,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.24f)),
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                    contentDescription = null,
+                    tint = if (!playlist.coverVideoUri.isNullOrBlank()) Color.White else colors.onPrimaryContainer,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = playlist.name,
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = liquidText(
+                        "${playlist.videoCount} 个视频 · ${formatDurationMs(playlist.totalDurationMs)}",
+                        "${playlist.videoCount} videos · ${formatDurationMs(playlist.totalDurationMs)}",
+                    ),
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+            LiquidGlassCircleActionButton(
+                onClick = onMoreClick,
+                size = 34.dp,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = liquidText("片单操作", "Playlist Options"),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistGridCard(
+    playlist: PlaylistUi,
+    thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
+    onClick: () -> Unit,
+    onMoreClick: () -> Unit,
+) {
+    val colors = LiquidPlayerTheme.colors
+    val hasCover = !playlist.coverVideoUri.isNullOrBlank()
+    LightweightGlassCard(
+        shape = ContinuousRoundedCornerShape(18.dp),
+        contentPadding = PaddingValues(8.dp),
+        onClick = onClick,
+        onLongClick = onMoreClick,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(ContinuousRoundedCornerShape(12.dp))
+                    .background(colors.primaryContainer.copy(alpha = 0.6f)),
+            ) {
+                if (hasCover) {
+                    if (thumbnailContent != null) {
+                        thumbnailContent(playlist.coverVideoUri, Modifier.fillMaxSize())
+                    } else {
+                        AsyncImage(
+                            model = playlist.coverVideoUri,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.28f)),
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                    contentDescription = null,
+                    tint = if (hasCover) Color.White else colors.onPrimaryContainer,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .align(Alignment.Center),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                        .clip(ContinuousRoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = liquidText("${playlist.videoCount} 个视频", "${playlist.videoCount} videos"),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = playlist.name,
+                        color = colors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (playlist.totalDurationMs > 0L) {
+                            formatDurationMs(playlist.totalDurationMs)
+                        } else {
+                            liquidText("暂无视频", "Empty")
+                        },
+                        color = colors.textSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                }
+                LiquidGlassCircleActionButton(
+                    onClick = onMoreClick,
+                    size = 30.dp,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = liquidText("片单操作", "Playlist Options"),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -1349,6 +2061,7 @@ private fun FolderDetailContent(
 @Composable
 private fun PlaylistsSectionContent(
     playlists: List<PlaylistUi>,
+    viewMode: VideoViewMode,
     topPadding: androidx.compose.ui.unit.Dp,
     bottomPadding: androidx.compose.ui.unit.Dp,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
@@ -1357,136 +2070,74 @@ private fun PlaylistsSectionContent(
     onPlaylistMore: (PlaylistUi) -> Unit,
 ) {
     val colors = LiquidPlayerTheme.colors
-    LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        item(key = "create_playlist_btn") {
-            LightweightGlassCard(
-                shape = ContinuousRoundedCornerShape(18.dp),
-                contentPadding = PaddingValues(14.dp),
-                onClick = onCreatePlaylist,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+    if (viewMode == VideoViewMode.Grid) {
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+        val columns = if (screenWidthDp >= 640) 3 else 2
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "create_playlist_btn_grid") {
+                CreatePlaylistBannerCard(onCreatePlaylist = onCreatePlaylist)
+            }
+            if (playlists.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "playlist_empty_grid") {
                     Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(ContinuousRoundedCornerShape(14.dp))
-                            .background(colors.primaryContainer.copy(alpha = 0.72f)),
+                        modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = colors.onPrimaryContainer,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = liquidText("新建片单", "Create Playlist"),
-                            color = colors.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = liquidText("整理你的追剧合集、学习课程或收藏影片", "Organize favorite movies and courses"),
+                            text = liquidText("还没有自建片单，点上方新建一个吧", "No playlists yet. Create one above."),
                             color = colors.textSecondary,
-                            fontSize = 12.sp,
+                            fontSize = 13.5.sp,
                         )
                     }
                 }
-            }
-        }
-
-        if (playlists.isEmpty()) {
-            item(key = "playlist_empty") {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = liquidText("还没有自建片单，点上方新建一个吧", "No playlists yet. Create one above."),
-                        color = colors.textSecondary,
-                        fontSize = 13.5.sp,
+            } else {
+                items(items = playlists, key = { it.id }) { playlist ->
+                    PlaylistGridCard(
+                        playlist = playlist,
+                        thumbnailContent = thumbnailContent,
+                        onClick = { onOpenPlaylist(playlist) },
+                        onMoreClick = { onPlaylistMore(playlist) },
                     )
                 }
             }
-        } else {
-            items(items = playlists, key = { it.id }) { playlist ->
-                LightweightGlassCard(
-                    shape = ContinuousRoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(12.dp),
-                    onClick = { onOpenPlaylist(playlist) },
-                    onLongClick = { onPlaylistMore(playlist) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+        }
+    } else {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item(key = "create_playlist_btn") {
+                CreatePlaylistBannerCard(onCreatePlaylist = onCreatePlaylist)
+            }
+
+            if (playlists.isEmpty()) {
+                item(key = "playlist_empty") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(ContinuousRoundedCornerShape(14.dp))
-                                .background(colors.primaryContainer.copy(alpha = 0.6f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                                contentDescription = null,
-                                tint = colors.onPrimaryContainer,
-                                modifier = Modifier.size(26.dp),
-                            )
-                            if (!playlist.coverVideoUri.isNullOrBlank()) {
-                                if (thumbnailContent != null) {
-                                    thumbnailContent(playlist.coverVideoUri, Modifier.fillMaxSize())
-                                } else {
-                                    AsyncImage(
-                                        model = playlist.coverVideoUri,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = playlist.name,
-                                color = colors.textPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = liquidText(
-                                    "${playlist.videoCount} 个视频 · ${formatDurationMs(playlist.totalDurationMs)}",
-                                    "${playlist.videoCount} videos · ${formatDurationMs(playlist.totalDurationMs)}",
-                                ),
-                                color = colors.textSecondary,
-                                fontSize = 12.sp,
-                            )
-                        }
-                        LiquidGlassCircleActionButton(
-                            onClick = { onPlaylistMore(playlist) },
-                            size = 34.dp,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = liquidText("片单操作", "Playlist Options"),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
+                        Text(
+                            text = liquidText("还没有自建片单，点上方新建一个吧", "No playlists yet. Create one above."),
+                            color = colors.textSecondary,
+                            fontSize = 13.5.sp,
+                        )
                     }
+                }
+            } else {
+                items(items = playlists, key = { it.id }) { playlist ->
+                    PlaylistRowCard(
+                        playlist = playlist,
+                        thumbnailContent = thumbnailContent,
+                        onClick = { onOpenPlaylist(playlist) },
+                        onMoreClick = { onPlaylistMore(playlist) },
+                    )
                 }
             }
         }
@@ -1497,11 +2148,16 @@ private fun PlaylistsSectionContent(
 private fun PlaylistDetailContent(
     videos: List<VideoItemUi>,
     viewMode: VideoViewMode,
+    selectionMode: Boolean,
+    selectedKeys: Set<String>,
     topPadding: androidx.compose.ui.unit.Dp,
     bottomPadding: androidx.compose.ui.unit.Dp,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
     onPlayVideo: (VideoItemUi) -> Unit,
     onVideoMore: (VideoItemUi) -> Unit,
+    onToggleSelect: (VideoItemUi) -> Unit,
+    onEnterSelectionMode: () -> Unit,
+    onSelectionChange: (Set<String>) -> Unit,
 ) {
     if (videos.isEmpty()) {
         EmptyLibraryPlaceholder(
@@ -1514,19 +2170,78 @@ private fun PlaylistDetailContent(
         )
         return
     }
-    LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        items(items = videos, key = { it.mediaKey }) { video ->
-            VideoListCard(
-                video = video,
-                showFullName = viewMode == VideoViewMode.ListFullName,
-                thumbnailContent = thumbnailContent,
-                onClick = { onPlayVideo(video) },
-                onMoreClick = { onVideoMore(video) },
-            )
+    val orderedKeys = remember(videos) { videos.map { it.mediaKey } }
+    if (viewMode == VideoViewMode.Grid) {
+        val screenWidthDp = LocalConfiguration.current.screenWidthDp
+        val columns = if (screenWidthDp >= 640) 3 else 2
+        val gridState = rememberLazyGridState()
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Fixed(columns),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .lazyGridDragSelect(
+                    gridState = gridState,
+                    orderedKeys = orderedKeys,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedKeys,
+                    onEnterSelectionMode = onEnterSelectionMode,
+                    onSelectionChange = onSelectionChange,
+                    topAutoScrollThreshold = topPadding + 36.dp,
+                    bottomAutoScrollThreshold = bottomPadding + 36.dp,
+                ),
+        ) {
+            items(items = videos, key = { it.mediaKey }) { video ->
+                val isSelected = video.mediaKey in selectedKeys
+                VideoGridCard(
+                    video = video,
+                    selectionMode = selectionMode,
+                    selected = isSelected,
+                    thumbnailContent = thumbnailContent,
+                    onClick = {
+                        if (selectionMode) onToggleSelect(video) else onPlayVideo(video)
+                    },
+                    onMoreClick = { onVideoMore(video) },
+                    onToggleSelect = { onToggleSelect(video) },
+                )
+            }
+        }
+    } else {
+        val listState = rememberLazyListState()
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topPadding, bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .lazyListDragSelect(
+                    listState = listState,
+                    orderedKeys = orderedKeys,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedKeys,
+                    onEnterSelectionMode = onEnterSelectionMode,
+                    onSelectionChange = onSelectionChange,
+                    topAutoScrollThreshold = topPadding + 36.dp,
+                    bottomAutoScrollThreshold = bottomPadding + 36.dp,
+                ),
+        ) {
+            items(items = videos, key = { it.mediaKey }) { video ->
+                val isSelected = video.mediaKey in selectedKeys
+                VideoListCard(
+                    video = video,
+                    selectionMode = selectionMode,
+                    selected = isSelected,
+                    thumbnailContent = thumbnailContent,
+                    onClick = {
+                        if (selectionMode) onToggleSelect(video) else onPlayVideo(video)
+                    },
+                    onMoreClick = { onVideoMore(video) },
+                    onToggleSelect = { onToggleSelect(video) },
+                )
+            }
         }
     }
 }
@@ -1762,11 +2477,18 @@ private fun VideoActionRow(
 ) {
     val colors = LiquidPlayerTheme.colors
     val tint = if (danger) colors.error else colors.textPrimary
+    val rowShape = ContinuousRoundedCornerShape(14.dp)
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(ContinuousRoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clip(rowShape)
+            .liquidPressHighlight(interactionSource, rowShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1786,14 +2508,157 @@ private fun VideoActionRow(
     }
 }
 
+@Composable
+private fun SelectAllTopBarAction(
+    allSelected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LiquidPlayerTheme.colors
+    val tint = if (allSelected) colors.primary else colors.textPrimary
+    Row(
+        modifier = Modifier
+            .heightIn(min = 38.dp)
+            .clip(ContinuousRoundedCornerShape(50))
+            .clickable(
+                role = Role.Button,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.SelectAll,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = if (allSelected) {
+                liquidText("取消全选", "Deselect")
+            } else {
+                liquidText("全选", "Select All")
+            },
+            color = tint,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+internal fun LiquidSelectionActionBar(
+    backdrop: Backdrop,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .liquidGlass(
+                shape = ContinuousRoundedCornerShape(24.dp),
+                backdrop = backdrop,
+                spec = LiquidGlassSpecs.ClearLiquidBar,
+            )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
+private fun VideoSelectionActionBar(
+    inPlaylistDetail: Boolean,
+    backdrop: Backdrop,
+    onPlaylistAction: () -> Unit,
+    onMoveToVault: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LiquidPlayerTheme.colors
+    LiquidSelectionActionBar(
+        backdrop = backdrop,
+        modifier = modifier,
+    ) {
+        SelectionActionBarItem(
+            icon = if (inPlaylistDetail) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.PlaylistAdd,
+            label = if (inPlaylistDetail) {
+                liquidText("移出片单", "Remove")
+            } else {
+                liquidText("加入片单", "Playlist")
+            },
+            onClick = onPlaylistAction,
+            modifier = Modifier.weight(1f),
+        )
+        SelectionActionBarItem(
+            icon = Icons.Rounded.EnhancedEncryption,
+            label = liquidText("保险箱", "Vault"),
+            onClick = onMoveToVault,
+            modifier = Modifier.weight(1f),
+        )
+        SelectionActionBarItem(
+            icon = Icons.Rounded.Share,
+            label = liquidText("分享", "Share"),
+            onClick = onShare,
+            modifier = Modifier.weight(1f),
+        )
+        SelectionActionBarItem(
+            icon = Icons.Rounded.DeleteOutline,
+            label = liquidText("删除", "Delete"),
+            tint = colors.error,
+            onClick = onDelete,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+internal fun SelectionActionBarItem(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = LiquidPlayerTheme.colors.textPrimary,
+) {
+    Column(
+        modifier = modifier
+            .clip(ContinuousRoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 private fun openAddToPlaylistSheet(
     modalHost: com.github.wangbo96.liquidplayer.design.components.LiquidModalHostState,
     playlists: List<PlaylistUi>,
+    subtitle: String? = null,
     onSelectPlaylist: (Long) -> Unit,
     onCreateNew: () -> Unit,
 ) {
     modalHost.showBottomSheet(
         title = "添加到片单",
+        subtitle = subtitle,
     ) { dismiss ->
         VideoActionRow(
             icon = Icons.Rounded.Add,

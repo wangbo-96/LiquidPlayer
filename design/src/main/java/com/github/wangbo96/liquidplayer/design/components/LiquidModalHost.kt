@@ -13,10 +13,12 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1059,8 +1061,10 @@ fun LiquidBottomSheetSurface(
     fun settleSheetDrag(velocityY: Float) {
         val dismissCallback = currentOnDismiss
         if (dismissCallback == null || dismissing) {
-            coroutineScope.launch {
-                dragOffsetY.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 520f))
+            if (dragOffsetY.targetValue != 0f) {
+                coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    dragOffsetY.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 520f))
+                }
             }
             return
         }
@@ -1076,18 +1080,63 @@ fun LiquidBottomSheetSurface(
         if (shouldDismiss) {
             dismissing = true
             dismissCallback()
-        } else {
-            coroutineScope.launch {
+        } else if (dragOffsetY.targetValue != 0f) {
+            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 dragOffsetY.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 520f))
             }
         }
     }
 
-    val draggableState = rememberDraggableState { delta ->
-        if (currentOnDismiss == null || dismissing) return@rememberDraggableState
-        val nextOffset = (dragOffsetY.value + delta).coerceAtLeast(0f)
-        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            dragOffsetY.snapTo(nextOffset)
+    // 使用 scrollable 而非 draggable，使面板被 Compose 识别为可滚动容器，从而为内部选项启用 100ms 按压延迟判定
+    val scrollableState = rememberScrollableState { delta ->
+        if (currentOnDismiss == null || dismissing) return@rememberScrollableState 0f
+        val current = dragOffsetY.value
+        val next = (current + delta).coerceAtLeast(0f)
+        val consumed = next - current
+        if (consumed != 0f) {
+            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                dragOffsetY.snapTo(next)
+            }
+        }
+        consumed
+    }
+
+    val sheetFlingBehavior = remember {
+        object : FlingBehavior {
+            override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                if (dragOffsetY.value > 0f && !dismissing) {
+                    settleSheetDrag(initialVelocity)
+                }
+                return 0f
+            }
+        }
+    }
+
+    val blockChildFlingScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                // 阻止内层列表惯性触顶（SideEffect）穿透到外层面板触发误下滑
+                return if (source != NestedScrollSource.UserInput && available.y > 0f) {
+                    Offset(0f, available.y)
+                } else {
+                    Offset.Zero
+                }
+            }
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity {
+                return if (available.y > 0f) {
+                    Velocity(0f, available.y)
+                } else {
+                    Velocity.Zero
+                }
+            }
         }
     }
 
@@ -1148,11 +1197,12 @@ fun LiquidBottomSheetSurface(
             .onSizeChanged { sheetHeightPx = it.height.toFloat() }
             .graphicsLayer { translationY = dragOffsetY.value.coerceAtLeast(0f) }
             .nestedScroll(nestedScrollConnection)
-            .draggable(
-                state = draggableState,
+            .scrollable(
+                state = scrollableState,
                 orientation = Orientation.Vertical,
                 enabled = onDismiss != null && !dismissing,
-                onDragStopped = { velocity -> settleSheetDrag(velocity) },
+                reverseDirection = false,
+                flingBehavior = sheetFlingBehavior,
             )
             .pointerInput(Unit) { detectTapGestures {} },
         shape = sheetShape,
@@ -1160,6 +1210,7 @@ fun LiquidBottomSheetSurface(
         spec = LiquidGlassSpecs.Modal,
         forceDarkGlass = forceDarkGlass,
         contentModifier = Modifier
+            .nestedScroll(blockChildFlingScrollConnection)
             .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 14.dp),
     ) { _ ->

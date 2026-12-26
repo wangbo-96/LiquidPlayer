@@ -12,6 +12,7 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
+import com.github.wangbo96.liquidplayer.data.db.LiquidDatabase
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -29,6 +30,7 @@ import javax.crypto.Cipher
 class VaultCipherDataSource(
     private val vaultDir: File,
     private val keyWrapper: VaultKeyWrapper = AndroidKeyStoreVaultKeyWrapper(),
+    private val fileResolver: ((String) -> File?)? = null,
 ) : BaseDataSource(/* isNetwork = */ false) {
 
     private var currentUri: Uri? = null
@@ -55,9 +57,9 @@ class VaultCipherDataSource(
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
             )
 
-        val encryptedFile = File(vaultDir, "$vaultId${VaultCryptoStorage.ENCRYPTED_FILE_EXTENSION}")
+        val vaultFile = resolveVaultFileForId(vaultId)
         val remaining = openEncryptedFile(
-            encryptedFile = encryptedFile,
+            encryptedFile = vaultFile,
             position = dataSpec.position,
             length = dataSpec.length,
         )
@@ -68,8 +70,17 @@ class VaultCipherDataSource(
     }
 
     /**
-     * 打开指定密文文件并按 [position] 与 [length] 初始化 AES-CTR 随机寻址解密器。
-     * 同时作为纯 JVM 单元测试直接驱动 [read] 流式分块解密逻辑的入口。
+     * 解析指定 `vaultId` 对应的物理文件（优先自定义/数据库解析器，未命中时回退至旧版 `vaultDir`）。
+     */
+    internal fun resolveVaultFileForId(vaultId: String): File {
+        return fileResolver?.invoke(vaultId)
+            ?: VaultCipherFormat.resolveVaultFileInDir(vaultDir, vaultId)
+    }
+
+    /**
+     * 打开指定保险箱文件并按 [position] 与 [length] 定位：
+     * - 旧版 `.lvault` 密文文件自动初始化 AES-CTR 随机寻址解密器；
+     * - 新版 `.lhide` 未加密隐藏文件直接按明文偏移读取，零解密开销。
      */
     @Throws(IOException::class)
     internal fun openEncryptedFile(
@@ -79,7 +90,7 @@ class VaultCipherDataSource(
     ): Long {
         if (!encryptedFile.exists() || !encryptedFile.isFile) {
             throw DataSourceException(
-                FileNotFoundException("保险箱加密视频不存在: ${encryptedFile.name}"),
+                FileNotFoundException("保险箱视频文件不存在: ${encryptedFile.name}"),
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
             )
         }
@@ -87,24 +98,35 @@ class VaultCipherDataSource(
         var raf: RandomAccessFile? = null
         var unwrappedKey: ByteArray? = null
         try {
+            val isEncrypted = VaultCipherFormat.isEncryptedVaultFile(encryptedFile)
             raf = RandomAccessFile(encryptedFile, "r")
-            val header = VaultCipherFormat.readHeader(raf)
 
-            if (position < 0L || position > header.originalFileSize) {
-                throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+            val originalFileSize: Long
+            val cipher: Cipher?
+            if (isEncrypted) {
+                val header = VaultCipherFormat.readHeader(raf)
+                if (position < 0L || position > header.originalFileSize) {
+                    throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+                }
+                unwrappedKey = keyWrapper.unwrap(header.wrapIv, header.wrappedKey)
+                cipher = VaultCipherFormat.initDecryptCipherAtPosition(
+                    fileKey = unwrappedKey,
+                    ctrIv = header.ctrIv,
+                    bytePosition = position,
+                )
+                // 跳过 96 字节密文头部，精确定位到目标密文字节偏移
+                raf.seek(VaultCipherFormat.HEADER_SIZE.toLong() + position)
+                originalFileSize = header.originalFileSize
+            } else {
+                originalFileSize = raf.length()
+                if (position < 0L || position > originalFileSize) {
+                    throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+                }
+                raf.seek(position)
+                cipher = null
             }
 
-            unwrappedKey = keyWrapper.unwrap(header.wrapIv, header.wrappedKey)
-            val cipher = VaultCipherFormat.initDecryptCipherAtPosition(
-                fileKey = unwrappedKey,
-                ctrIv = header.ctrIv,
-                bytePosition = position,
-            )
-
-            // 跳过 96 字节密文头部，精确定位到目标密文字节偏移
-            raf.seek(VaultCipherFormat.HEADER_SIZE.toLong() + position)
-
-            val availableBytes = header.originalFileSize - position
+            val availableBytes = originalFileSize - position
             bytesRemaining = if (length != C.LENGTH_UNSET.toLong()) {
                 minOf(availableBytes, length)
             } else {
@@ -143,10 +165,22 @@ class VaultCipherDataSource(
                 PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
             )
         val cipher = decryptCipher
-            ?: throw DataSourceException(
-                IOException("解密器尚未初始化"),
-                PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
-            )
+        if (cipher == null) {
+            val bytesToRead = minOf(length.toLong(), bytesRemaining).toInt()
+            val directRead = try {
+                raf.read(buffer, offset, bytesToRead)
+            } catch (error: IOException) {
+                throw DataSourceException(error, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+            }
+            if (directRead == -1) {
+                return C.RESULT_END_OF_INPUT
+            }
+            bytesRemaining -= directRead
+            if (opened) {
+                bytesTransferred(directRead)
+            }
+            return directRead
+        }
 
         val bytesToRead = minOf(
             length.toLong(),
@@ -205,6 +239,7 @@ class VaultCipherDataSource(
         private val vaultDir: File,
         private val keyWrapper: VaultKeyWrapper = AndroidKeyStoreVaultKeyWrapper(),
         private val transferListener: TransferListener? = null,
+        private val fileResolver: ((String) -> File?)? = null,
     ) : DataSource.Factory {
 
         constructor(
@@ -215,12 +250,14 @@ class VaultCipherDataSource(
             vaultDir = File(context.applicationContext.filesDir, VaultCryptoStorage.VAULT_DIR_NAME),
             keyWrapper = keyWrapper,
             transferListener = transferListener,
+            fileResolver = createDatabaseFileResolver(context.applicationContext),
         )
 
         override fun createDataSource(): DataSource {
             val dataSource = VaultCipherDataSource(
                 vaultDir = vaultDir,
                 keyWrapper = keyWrapper,
+                fileResolver = fileResolver,
             )
             if (transferListener != null) {
                 dataSource.addTransferListener(transferListener)
@@ -317,6 +354,19 @@ class VaultCipherDataSource(
     companion object {
         const val SCHEME = "liquidvault"
         private const val DECRYPT_CHUNK_SIZE = 64 * 1024
+
+        /**
+         * 通过 Room `VaultVideo` 表同步解析物理文件（支持外部 `.LiquidPlayer/.privateFolder/`、
+         * 回退应用目录以及旧版 `filesDir/vault/` 下的 `.lhide`/`.lvault`）；仅在 ExoPlayer 工作线程调用。
+         */
+        private fun createDatabaseFileResolver(appContext: Context): (String) -> File? {
+            val database = LiquidDatabase.getInstance(appContext)
+            val storage = VaultCryptoStorage(appContext, database.vaultVideoDao(), vaultFolderDao = database.vaultFolderDao())
+            return { vaultId ->
+                val entity = database.vaultVideoDao().getByIdSync(vaultId)
+                entity?.let { storage.resolveEncryptedFile(it) }
+            }
+        }
 
         /**
          * 根据 [vaultId] 构造保险箱流式播放 URI：`liquidvault://<vaultId>`。

@@ -1,5 +1,10 @@
 package com.github.wangbo96.liquidplayer.design.screen
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.github.wangbo96.liquidplayer.design.components.LiquidFloatingBottomBar
@@ -54,13 +58,12 @@ fun MainShellScreen(
     videoTab: @Composable () -> Unit,
     settingsTab: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    showBottomBar: Boolean = true,
     onTabReselect: (MainTab) -> Unit = {},
     backgroundAudio: BackgroundAudioUi? = null,
     onOpenBackgroundPlayer: (() -> Unit)? = null,
     onToggleBackgroundPlayPause: (() -> Unit)? = null,
     onCloseBackgroundAudio: (() -> Unit)? = null,
-    customWallpaperPath: String? = null,
-    customWallpaperBitmap: ImageBitmap? = null,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)? = null,
     modalHostState: LiquidModalHostState = rememberLiquidModalHostState(),
     toastHostState: LiquidToastHostState = rememberLiquidToastHostState(),
@@ -75,14 +78,16 @@ fun MainShellScreen(
     ) {
         LiquidBackdropContainer(
             modifier = modifier.fillMaxSize(),
-            customWallpaperPath = customWallpaperPath,
-            customWallpaperBitmap = customWallpaperBitmap,
             overlay = {
                 // Layer 3：全局树内液态玻璃模态弹窗与悬浮 Toast，直接采样完整 contentBackdrop
                 val contentBackdrop = LocalContentBackdrop.current
                 LiquidToastHost(
                     hostState = toastHostState,
-                    bottomOffset = (measuredBottomAreaDp - navBarBottomDp).coerceAtLeast(88.dp),
+                    bottomOffset = if (showBottomBar) {
+                        (measuredBottomAreaDp - navBarBottomDp).coerceAtLeast(88.dp)
+                    } else {
+                        104.dp
+                    },
                     backdrop = contentBackdrop,
                 )
                 LiquidModalHost(
@@ -95,6 +100,7 @@ fun MainShellScreen(
                 currentTab = currentTab,
                 onTabSelect = onTabSelect,
                 onTabReselect = onTabReselect,
+                showBottomBar = showBottomBar,
                 videoTab = videoTab,
                 settingsTab = settingsTab,
                 backgroundAudio = backgroundAudio,
@@ -122,6 +128,7 @@ private fun MainShellPagerAndBottomBar(
     currentTab: MainTab,
     onTabSelect: (MainTab) -> Unit,
     onTabReselect: (MainTab) -> Unit,
+    showBottomBar: Boolean,
     videoTab: @Composable () -> Unit,
     settingsTab: @Composable () -> Unit,
     backgroundAudio: BackgroundAudioUi?,
@@ -176,20 +183,26 @@ private fun MainShellPagerAndBottomBar(
                 }
             }
 
-            // Layer 2：双页签悬浮液态胶囊底栏 + 可展开后台伴音迷你条
-            LiquidFloatingBottomBar(
-                selectedTab = currentTab,
-                onTabSelect = onTabSelect,
-                onTabReselect = onTabReselect,
-                backdrop = bottomBarBackdrop,
-                backgroundAudio = backgroundAudio,
-                onOpenBackgroundPlayer = onOpenBackgroundPlayer,
-                onToggleBackgroundPlayPause = onToggleBackgroundPlayPause,
-                onCloseBackgroundAudio = onCloseBackgroundAudio,
-                thumbnailContent = thumbnailContent,
-                onTotalHeightMeasured = onBottomAreaHeightChanged,
+            // Layer 2：双页签悬浮液态胶囊底栏 + 可展开后台伴音迷你条（多选批量操作时自动让位隐藏）
+            AnimatedVisibility(
+                visible = showBottomBar,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
                 modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            ) {
+                LiquidFloatingBottomBar(
+                    selectedTab = currentTab,
+                    onTabSelect = onTabSelect,
+                    onTabReselect = onTabReselect,
+                    backdrop = bottomBarBackdrop,
+                    backgroundAudio = backgroundAudio,
+                    onOpenBackgroundPlayer = onOpenBackgroundPlayer,
+                    onToggleBackgroundPlayPause = onToggleBackgroundPlayPause,
+                    onCloseBackgroundAudio = onCloseBackgroundAudio,
+                    thumbnailContent = thumbnailContent,
+                    onTotalHeightMeasured = onBottomAreaHeightChanged,
+                )
+            }
         }
     }
 }

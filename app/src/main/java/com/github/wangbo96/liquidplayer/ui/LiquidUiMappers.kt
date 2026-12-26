@@ -14,17 +14,16 @@ import com.github.wangbo96.liquidplayer.data.media.VideoItem
 import com.github.wangbo96.liquidplayer.data.prefs.AppDarkMode
 import com.github.wangbo96.liquidplayer.data.prefs.AspectRatioPreference
 import com.github.wangbo96.liquidplayer.data.prefs.DecoderPreference
-import com.github.wangbo96.liquidplayer.data.prefs.FolderDisplayMode
+import com.github.wangbo96.liquidplayer.data.prefs.DefaultVideoSection
 import com.github.wangbo96.liquidplayer.data.prefs.GesturePreferences
 import com.github.wangbo96.liquidplayer.data.prefs.GlassTierPreference
 import com.github.wangbo96.liquidplayer.data.prefs.LibraryViewMode
 import com.github.wangbo96.liquidplayer.data.prefs.PlayerPreferences
 import com.github.wangbo96.liquidplayer.data.prefs.ResumePolicy
-import com.github.wangbo96.liquidplayer.data.prefs.ScreenshotImageFormat
-import com.github.wangbo96.liquidplayer.data.prefs.ScreenshotNamingMode as DataScreenshotNamingMode
 import com.github.wangbo96.liquidplayer.data.prefs.SortOrder
 import com.github.wangbo96.liquidplayer.data.prefs.SubtitleAlignment as DataSubtitleAlignment
 import com.github.wangbo96.liquidplayer.data.prefs.SubtitleStylePreferences
+import com.github.wangbo96.liquidplayer.data.prefs.VerticalSwipeAction
 import com.github.wangbo96.liquidplayer.data.prefs.VideoSortBy
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.model.AppSettingsUi
@@ -33,26 +32,24 @@ import com.github.wangbo96.liquidplayer.design.model.DecoderMode
 import com.github.wangbo96.liquidplayer.design.model.DlnaCastUiState
 import com.github.wangbo96.liquidplayer.design.model.DlnaDeviceUi
 import com.github.wangbo96.liquidplayer.design.model.FolderItemUi
-import com.github.wangbo96.liquidplayer.design.model.FolderViewMode
 import com.github.wangbo96.liquidplayer.design.model.PlaylistUi
 import com.github.wangbo96.liquidplayer.design.model.RecentPlayUi
 import com.github.wangbo96.liquidplayer.design.model.ResumeStrategy
-import com.github.wangbo96.liquidplayer.design.model.ScreenshotFormat as UiScreenshotFormat
-import com.github.wangbo96.liquidplayer.design.model.ScreenshotNamingMode as UiScreenshotNamingMode
 import com.github.wangbo96.liquidplayer.design.model.SortDirection
 import com.github.wangbo96.liquidplayer.design.model.SubtitleAlignment as UiSubtitleAlignment
 import com.github.wangbo96.liquidplayer.design.model.SubtitleStyleUi
 import com.github.wangbo96.liquidplayer.design.model.VaultFolderUi
 import com.github.wangbo96.liquidplayer.design.model.VaultVideoUi
+import com.github.wangbo96.liquidplayer.design.model.VerticalSwipeGestureAction
 import com.github.wangbo96.liquidplayer.design.model.VideoItemUi
+import com.github.wangbo96.liquidplayer.design.model.VideoSectionTab
 import com.github.wangbo96.liquidplayer.design.model.VideoSortField
 import com.github.wangbo96.liquidplayer.design.model.VideoViewMode
 import com.github.wangbo96.liquidplayer.design.theme.DarkMode
 import com.github.wangbo96.liquidplayer.player.DoubleTapActionMode
 import com.github.wangbo96.liquidplayer.player.PlaybackQueueItem
 import com.github.wangbo96.liquidplayer.player.PlayerGestureConfig
-import com.github.wangbo96.liquidplayer.player.ScreenshotFormat as PlayerScreenshotFormat
-import com.github.wangbo96.liquidplayer.player.ScreenshotNamingRule
+import com.github.wangbo96.liquidplayer.player.VerticalSwipeActionMode
 import com.github.wangbo96.liquidplayer.vault.VaultCipherDataSource
 import com.github.wangbo96.liquidplayer.vault.VaultCryptoStorage
 import com.github.wangbo96.liquidplayer.vault.VaultFolderMetrics
@@ -129,56 +126,26 @@ fun AspectRatioMode.toDataAspectRatio(): AspectRatioPreference = when (this) {
     AspectRatioMode.Ratio4x3 -> AspectRatioPreference.RATIO_4_3
 }
 
-fun DataScreenshotNamingMode.toUiScreenshotNaming(): UiScreenshotNamingMode = when (this) {
-    DataScreenshotNamingMode.SYSTEM_TIME -> UiScreenshotNamingMode.SystemTime
-    DataScreenshotNamingMode.VIDEO_NAME_AND_TIME -> UiScreenshotNamingMode.VideoNameAndTime
+fun DefaultVideoSection.toUiVideoSection(): VideoSectionTab = when (this) {
+    DefaultVideoSection.ALL_VIDEOS -> VideoSectionTab.AllVideos
+    DefaultVideoSection.FOLDERS -> VideoSectionTab.Folders
+    DefaultVideoSection.PLAYLISTS -> VideoSectionTab.Playlists
 }
 
-fun UiScreenshotNamingMode.toDataScreenshotNaming(): DataScreenshotNamingMode = when (this) {
-    UiScreenshotNamingMode.SystemTime -> DataScreenshotNamingMode.SYSTEM_TIME
-    UiScreenshotNamingMode.VideoNameAndTime -> DataScreenshotNamingMode.VIDEO_NAME_AND_TIME
-}
-
-fun DataScreenshotNamingMode.toPlayerScreenshotRule(): ScreenshotNamingRule = when (this) {
-    DataScreenshotNamingMode.SYSTEM_TIME -> ScreenshotNamingRule.SYSTEM_TIME
-    DataScreenshotNamingMode.VIDEO_NAME_AND_TIME -> ScreenshotNamingRule.VIDEO_NAME_AND_TIME
-}
-
-fun ScreenshotImageFormat.toUiScreenshotFormat(): UiScreenshotFormat = when (this) {
-    ScreenshotImageFormat.PNG -> UiScreenshotFormat.Png
-    ScreenshotImageFormat.JPEG -> UiScreenshotFormat.Jpeg
-}
-
-fun UiScreenshotFormat.toDataScreenshotFormat(): ScreenshotImageFormat = when (this) {
-    UiScreenshotFormat.Png -> ScreenshotImageFormat.PNG
-    UiScreenshotFormat.Jpeg -> ScreenshotImageFormat.JPEG
-}
-
-fun ScreenshotImageFormat.toPlayerScreenshotFormat(): PlayerScreenshotFormat = when (this) {
-    ScreenshotImageFormat.PNG -> PlayerScreenshotFormat.PNG
-    ScreenshotImageFormat.JPEG -> PlayerScreenshotFormat.JPEG
+fun VideoSectionTab.toDataDefaultVideoSection(): DefaultVideoSection = when (this) {
+    VideoSectionTab.AllVideos -> DefaultVideoSection.ALL_VIDEOS
+    VideoSectionTab.Folders -> DefaultVideoSection.FOLDERS
+    VideoSectionTab.Playlists -> DefaultVideoSection.PLAYLISTS
 }
 
 fun LibraryViewMode.toUiViewMode(): VideoViewMode = when (this) {
     LibraryViewMode.LIST -> VideoViewMode.List
-    LibraryViewMode.LIST_FULL_NAME -> VideoViewMode.ListFullName
     LibraryViewMode.GRID -> VideoViewMode.Grid
 }
 
 fun VideoViewMode.toDataViewMode(): LibraryViewMode = when (this) {
     VideoViewMode.List -> LibraryViewMode.LIST
-    VideoViewMode.ListFullName -> LibraryViewMode.LIST_FULL_NAME
     VideoViewMode.Grid -> LibraryViewMode.GRID
-}
-
-fun FolderDisplayMode.toUiFolderMode(): FolderViewMode = when (this) {
-    FolderDisplayMode.FLAT -> FolderViewMode.Flat
-    FolderDisplayMode.TREE -> FolderViewMode.Tree
-}
-
-fun FolderViewMode.toDataFolderMode(): FolderDisplayMode = when (this) {
-    FolderViewMode.Flat -> FolderDisplayMode.FLAT
-    FolderViewMode.Tree -> FolderDisplayMode.TREE
 }
 
 fun VideoSortBy.toUiSortField(): VideoSortField = when (this) {
@@ -264,6 +231,24 @@ fun SubtitleStyleUi.toDataSubtitleStyle(): SubtitleStylePreferences {
     )
 }
 
+fun VerticalSwipeAction.toUiVerticalSwipeAction(): VerticalSwipeGestureAction = when (this) {
+    VerticalSwipeAction.BRIGHTNESS -> VerticalSwipeGestureAction.Brightness
+    VerticalSwipeAction.VOLUME -> VerticalSwipeGestureAction.Volume
+    VerticalSwipeAction.NONE -> VerticalSwipeGestureAction.None
+}
+
+fun VerticalSwipeGestureAction.toDataVerticalSwipeAction(): VerticalSwipeAction = when (this) {
+    VerticalSwipeGestureAction.Brightness -> VerticalSwipeAction.BRIGHTNESS
+    VerticalSwipeGestureAction.Volume -> VerticalSwipeAction.VOLUME
+    VerticalSwipeGestureAction.None -> VerticalSwipeAction.NONE
+}
+
+fun VerticalSwipeAction.toPlayerVerticalSwipeAction(): VerticalSwipeActionMode = when (this) {
+    VerticalSwipeAction.BRIGHTNESS -> VerticalSwipeActionMode.BRIGHTNESS
+    VerticalSwipeAction.VOLUME -> VerticalSwipeActionMode.VOLUME
+    VerticalSwipeAction.NONE -> VerticalSwipeActionMode.NONE
+}
+
 fun GesturePreferences.toPlayerGestureConfig(): PlayerGestureConfig {
     val doubleTapMode = when {
         doubleTapPlayPauseEnabled && doubleTapEdgeSeekEnabled -> DoubleTapActionMode.SEEK_AND_PLAY_PAUSE
@@ -272,8 +257,8 @@ fun GesturePreferences.toPlayerGestureConfig(): PlayerGestureConfig {
         else -> DoubleTapActionMode.DISABLED
     }
     return PlayerGestureConfig(
-        brightnessEnabled = brightnessEnabled,
-        volumeEnabled = volumeEnabled,
+        leftVerticalSwipeAction = leftVerticalSwipeAction.toPlayerVerticalSwipeAction(),
+        rightVerticalSwipeAction = rightVerticalSwipeAction.toPlayerVerticalSwipeAction(),
         seekEnabled = horizontalSeekEnabled,
         doubleTapMode = doubleTapMode,
         seekStepSeconds = seekStepSeconds.coerceIn(3, 60),
@@ -306,23 +291,24 @@ fun VideoItem.toUiVideoItem(nowSec: Long = System.currentTimeMillis() / 1000L): 
         dateModifiedSec = dateModifiedSec,
         dateAddedSec = dateAddedSec,
         isNew = isRecentAdded && playCount == 0 && lastPositionMs <= 0L,
-        thumbnailUri = contentUri,
+        thumbnailUri = effectiveThumbnailUri,
+        hasCustomCover = hasCustomCover,
     )
 }
 
-fun FolderSummary.toUiFolderItem(isTreeChild: Boolean = false): FolderItemUi {
+fun FolderSummary.toUiFolderItem(): FolderItemUi {
     val parent = folderPath.substringBeforeLast('/', "")
     val looksHidden = folderName.startsWith(".")
     return FolderItemUi(
         path = folderPath,
         name = folderName,
         parentPath = parent,
+        relativePath = relativePath,
         videoCount = videoCount,
         totalSizeBytes = totalSizeBytes,
         totalDurationMs = totalDurationMs,
         coverVideoUri = coverUri,
         latestModifiedSec = latestModifiedSec,
-        subFolderCount = if (isTreeChild) 1 else 0,
         isHiddenOrNoMedia = looksHidden,
     )
 }
@@ -361,6 +347,12 @@ fun PlayHistoryEntity.toUiRecentPlay(matchedVideo: VideoItemUi?): RecentPlayUi {
 
 fun VaultVideoEntity.toUiVaultVideo(storage: VaultCryptoStorage): VaultVideoUi {
     val thumbFile = storage.resolveThumbnailFile(this)
+    val thumbUri = thumbFile?.let { file ->
+        Uri.fromFile(file).buildUpon()
+            .appendQueryParameter("v", file.lastModified().toString())
+            .build()
+            .toString()
+    }
     return VaultVideoUi(
         id = vaultId,
         displayName = displayName,
@@ -371,6 +363,7 @@ fun VaultVideoEntity.toUiVaultVideo(storage: VaultCryptoStorage): VaultVideoUi {
         height = height,
         addedAtMs = importedAtMs,
         thumbnailPath = thumbFile?.absolutePath,
+        thumbnailUri = thumbUri,
         folderId = folderId,
     )
 }
@@ -444,7 +437,6 @@ fun PlayerPreferences.toAppSettingsUi(
         darkMode = darkMode.toUiDarkMode(),
         glassRenderTier = uiTier,
         autoEffectiveTier = autoResolved,
-        customWallpaperPath = customWallpaperUri.takeIf { it.isNotBlank() },
         useTextureViewForGlassHud = !powerSaveSurfaceView,
         defaultDecoder = defaultDecoder.toUiDecoderMode(),
         resumeStrategy = resumePolicy.toUiResumeStrategy(),
@@ -457,23 +449,21 @@ fun PlayerPreferences.toAppSettingsUi(
         showTopBarClock = showTopBarClock,
         showTopBarBattery = showTopBarBattery,
         showRemainingTime = showRemainingTime,
-        screenshotNamingMode = screenshotNamingMode.toUiScreenshotNaming(),
-        screenshotFormat = screenshotFormat.toUiScreenshotFormat(),
-        gestureBrightnessEnabled = gestures.brightnessEnabled,
-        gestureVolumeEnabled = gestures.volumeEnabled,
+        leftVerticalSwipeAction = gestures.leftVerticalSwipeAction.toUiVerticalSwipeAction(),
+        rightVerticalSwipeAction = gestures.rightVerticalSwipeAction.toUiVerticalSwipeAction(),
         gestureSeekEnabled = gestures.horizontalSeekEnabled,
         gestureDoubleTapEnabled = gestures.doubleTapPlayPauseEnabled,
         doubleTapSideSeekEnabled = gestures.doubleTapEdgeSeekEnabled,
         gestureLongPress2xEnabled = gestures.longPress2xSpeedEnabled,
         gesturePinchZoomEnabled = gestures.pinchZoomEnabled,
         seekStepSeconds = gestures.seekStepSeconds,
+        defaultVideoSection = defaultVideoSection.toUiVideoSection(),
         blacklistedFolders = blacklistFolders.sorted(),
         scanHiddenFiles = scanHiddenFiles,
         scanNoMediaFolders = scanNoMediaFolders,
         hasVaultPin = hasVaultPin,
         biometricVaultAvailable = biometricAvailable,
         biometricVaultEnabled = vaultBiometricEnabled,
-        hideVaultEntrance = hideVaultEntry,
         autoCheckUpdate = autoCheckUpdate,
         isCheckingUpdate = isCheckingUpdate,
         appVersionName = BuildConfig.VERSION_NAME,

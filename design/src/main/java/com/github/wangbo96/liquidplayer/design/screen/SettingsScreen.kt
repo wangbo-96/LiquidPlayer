@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,8 +52,8 @@ import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.model.AppSettingsUi
 import com.github.wangbo96.liquidplayer.design.model.DecoderMode
 import com.github.wangbo96.liquidplayer.design.model.ResumeStrategy
-import com.github.wangbo96.liquidplayer.design.model.ScreenshotFormat
-import com.github.wangbo96.liquidplayer.design.model.ScreenshotNamingMode
+import com.github.wangbo96.liquidplayer.design.model.VerticalSwipeGestureAction
+import com.github.wangbo96.liquidplayer.design.model.VideoSectionTab
 import com.github.wangbo96.liquidplayer.design.theme.DarkMode
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
@@ -72,8 +73,6 @@ data class SettingsCallbacks(
     val onChangeDarkMode: (DarkMode) -> Unit = {},
     val onChangeGlassRenderTier: (GlassRenderTier) -> Unit = {},
     val onToggleTextureViewGlassHud: (Boolean) -> Unit = {},
-    val onPickCustomWallpaper: () -> Unit = {},
-    val onClearCustomWallpaper: () -> Unit = {},
 
     // 播放偏好
     val onChangeDefaultDecoder: (DecoderMode) -> Unit = {},
@@ -87,12 +86,10 @@ data class SettingsCallbacks(
     val onToggleShowTopBarClock: (Boolean) -> Unit = {},
     val onToggleShowTopBarBattery: (Boolean) -> Unit = {},
     val onToggleShowRemainingTime: (Boolean) -> Unit = {},
-    val onChangeScreenshotNaming: (ScreenshotNamingMode) -> Unit = {},
-    val onChangeScreenshotFormat: (ScreenshotFormat) -> Unit = {},
 
     // 手势分项开关与步长
-    val onToggleGestureBrightness: (Boolean) -> Unit = {},
-    val onToggleGestureVolume: (Boolean) -> Unit = {},
+    val onChangeLeftVerticalSwipeAction: (VerticalSwipeGestureAction) -> Unit = {},
+    val onChangeRightVerticalSwipeAction: (VerticalSwipeGestureAction) -> Unit = {},
     val onToggleGestureSeek: (Boolean) -> Unit = {},
     val onToggleGestureDoubleTap: (Boolean) -> Unit = {},
     val onToggleDoubleTapSideSeek: (Boolean) -> Unit = {},
@@ -101,6 +98,7 @@ data class SettingsCallbacks(
     val onChangeSeekStepSeconds: (Int) -> Unit = {},
 
     // 媒体库与隐私
+    val onChangeDefaultVideoSection: (VideoSectionTab) -> Unit = {},
     val onRemoveBlacklistedFolder: (String) -> Unit = {},
     val onRescanLibrary: () -> Unit = {},
     val onToggleScanHiddenFiles: (Boolean) -> Unit = {},
@@ -108,8 +106,8 @@ data class SettingsCallbacks(
 
     // 私密保险箱
     val onOpenVaultPinSettings: () -> Unit = {},
+    val onRequestRemoveVaultPin: () -> Unit = {},
     val onToggleBiometricVault: (Boolean) -> Unit = {},
-    val onToggleHideVaultEntrance: (Boolean) -> Unit = {},
 
     // 关于与检查更新
     val onCheckForUpdate: () -> Unit = {},
@@ -206,44 +204,6 @@ fun SettingsScreen(
                         ),
                         checked = state.useTextureViewForGlassHud,
                         onCheckedChange = callbacks.onToggleTextureViewGlassHud,
-                    )
-                    LiquidGlassDivider()
-                    val hasCustomWallpaper = !state.customWallpaperPath.isNullOrBlank()
-                    SettingsOptionRow(
-                        title = liquidText("背景壁纸", "Custom Wallpaper"),
-                        subtitle = if (hasCustomWallpaper) {
-                            liquidText("已启用自定义图片壁纸", "Custom wallpaper active")
-                        } else {
-                            liquidText("默认日夜纯净流光渐变底图", "Default day/night gradient wallpaper")
-                        },
-                        value = if (hasCustomWallpaper) liquidText("更改", "Change") else liquidText("选择", "Pick"),
-                        onClick = {
-                            modalHost.showBottomSheet(title = "背景壁纸") { dismiss ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    LiquidCapsuleButton(
-                                        text = "从相册选择壁纸",
-                                        onClick = {
-                                            dismiss()
-                                            callbacks.onPickCustomWallpaper()
-                                        },
-                                        emphasized = true,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (hasCustomWallpaper) {
-                                        LiquidCapsuleButton(
-                                            text = "恢复默认",
-                                            onClick = {
-                                                dismiss()
-                                                callbacks.onClearCustomWallpaper()
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        },
                     )
                 }
             }
@@ -348,44 +308,6 @@ fun SettingsScreen(
                         checked = state.showRemainingTime,
                         onCheckedChange = callbacks.onToggleShowRemainingTime,
                     )
-                    LiquidGlassDivider()
-                    SettingsOptionRow(
-                        title = liquidText("视频截图命名方式", "Screenshot Naming"),
-                        value = if (state.screenshotNamingMode == ScreenshotNamingMode.SystemTime) {
-                            liquidText("系统时间", "System Time")
-                        } else {
-                            liquidText("视频名 + 播放时间", "Video Name + Position")
-                        },
-                        onClick = {
-                            showSingleChoiceSheet(
-                                modalHost = modalHost,
-                                title = "视频截图命名方式",
-                                options = listOf(
-                                    ScreenshotNamingMode.VideoNameAndTime to "视频名称 + 播放时间",
-                                    ScreenshotNamingMode.SystemTime to "系统日期时间",
-                                ),
-                                selected = state.screenshotNamingMode,
-                                onSelect = callbacks.onChangeScreenshotNaming,
-                            )
-                        },
-                    )
-                    LiquidGlassDivider()
-                    SettingsOptionRow(
-                        title = liquidText("截图保存格式", "Screenshot Format"),
-                        value = state.screenshotFormat.name,
-                        onClick = {
-                            showSingleChoiceSheet(
-                                modalHost = modalHost,
-                                title = "截图保存格式",
-                                options = listOf(
-                                    ScreenshotFormat.Png to "PNG（无损清晰）",
-                                    ScreenshotFormat.Jpeg to "JPEG（体积更小）",
-                                ),
-                                selected = state.screenshotFormat,
-                                onSelect = callbacks.onChangeScreenshotFormat,
-                            )
-                        },
-                    )
                 }
             }
 
@@ -395,16 +317,42 @@ fun SettingsScreen(
                     icon = Icons.Rounded.TouchApp,
                     title = liquidText("手势与操控", "Gestures & Controls"),
                 ) {
-                    SettingsSwitchRow(
-                        title = liquidText("左侧上下滑动调节亮度", "Left Vertical Swipe for Brightness"),
-                        checked = state.gestureBrightnessEnabled,
-                        onCheckedChange = callbacks.onToggleGestureBrightness,
+                    SettingsOptionRow(
+                        title = liquidText("左侧上下滑动", "Left Vertical Swipe"),
+                        value = verticalSwipeActionLabel(state.leftVerticalSwipeAction),
+                        onClick = {
+                            showSingleChoiceSheet(
+                                modalHost = modalHost,
+                                title = "左侧上下滑动",
+                                subtitle = "指定在播放画面左半区上下滑动时的功能",
+                                options = listOf(
+                                    VerticalSwipeGestureAction.Brightness to "调节亮度",
+                                    VerticalSwipeGestureAction.Volume to "调节音量",
+                                    VerticalSwipeGestureAction.None to "关闭",
+                                ),
+                                selected = state.leftVerticalSwipeAction,
+                                onSelect = callbacks.onChangeLeftVerticalSwipeAction,
+                            )
+                        },
                     )
                     LiquidGlassDivider()
-                    SettingsSwitchRow(
-                        title = liquidText("右侧上下滑动调节音量", "Right Vertical Swipe for Volume"),
-                        checked = state.gestureVolumeEnabled,
-                        onCheckedChange = callbacks.onToggleGestureVolume,
+                    SettingsOptionRow(
+                        title = liquidText("右侧上下滑动", "Right Vertical Swipe"),
+                        value = verticalSwipeActionLabel(state.rightVerticalSwipeAction),
+                        onClick = {
+                            showSingleChoiceSheet(
+                                modalHost = modalHost,
+                                title = "右侧上下滑动",
+                                subtitle = "指定在播放画面右半区上下滑动时的功能",
+                                options = listOf(
+                                    VerticalSwipeGestureAction.Brightness to "调节亮度",
+                                    VerticalSwipeGestureAction.Volume to "调节音量",
+                                    VerticalSwipeGestureAction.None to "关闭",
+                                ),
+                                selected = state.rightVerticalSwipeAction,
+                                onSelect = callbacks.onChangeRightVerticalSwipeAction,
+                            )
+                        },
                     )
                     LiquidGlassDivider()
                     SettingsSwitchRow(
@@ -427,6 +375,10 @@ fun SettingsScreen(
                     LiquidGlassDivider()
                     SettingsSwitchRow(
                         title = liquidText("长按屏幕 2.0x 倍速快进", "Long Press for 2x Speed"),
+                        subtitle = liquidText(
+                            "长按期间向下滑动锁定 2.0x，再次长按解除锁定",
+                            "Swipe down while holding to lock 2x; long press again to unlock",
+                        ),
                         checked = state.gestureLongPress2xEnabled,
                         onCheckedChange = callbacks.onToggleGestureLongPress2x,
                     )
@@ -459,6 +411,34 @@ fun SettingsScreen(
                     icon = Icons.Rounded.FolderOff,
                     title = liquidText("媒体库与隐藏目录", "Library & Hidden Folders"),
                 ) {
+                    val defaultSectionTitle = liquidText("主界面默认模块", "Default Home Module")
+                    val defaultSectionSubtitle = liquidText(
+                        "启动应用时默认打开的视频浏览模块",
+                        "Default video section opened on launch",
+                    )
+                    val allVideosLabel = liquidText("全部视频", "All Videos")
+                    val foldersLabel = liquidText("文件夹", "Folders")
+                    val playlistsLabel = liquidText("片单", "Playlists")
+                    SettingsOptionRow(
+                        title = defaultSectionTitle,
+                        subtitle = defaultSectionSubtitle,
+                        value = videoSectionLabel(state.defaultVideoSection),
+                        onClick = {
+                            showSingleChoiceSheet(
+                                modalHost = modalHost,
+                                title = defaultSectionTitle,
+                                subtitle = defaultSectionSubtitle,
+                                options = listOf(
+                                    VideoSectionTab.AllVideos to allVideosLabel,
+                                    VideoSectionTab.Folders to foldersLabel,
+                                    VideoSectionTab.Playlists to playlistsLabel,
+                                ),
+                                selected = state.defaultVideoSection,
+                                onSelect = callbacks.onChangeDefaultVideoSection,
+                            )
+                        },
+                    )
+                    LiquidGlassDivider()
                     SettingsOptionRow(
                         title = liquidText("黑名单文件夹管理", "Blacklisted Folders"),
                         subtitle = if (state.blacklistedFolders.isEmpty()) {
@@ -552,14 +532,33 @@ fun SettingsScreen(
                         } else {
                             liquidText("设置保险箱 PIN 密码", "Set Up Vault PIN")
                         },
-                        subtitle = liquidText(
-                            "采用 AES-CTR 沙盒流式加密与 PBKDF2 密码哈希保护",
-                            "Protected by AES-CTR streaming encryption & salted PBKDF2 hash",
-                        ),
+                        subtitle = if (state.hasVaultPin) {
+                            liquidText(
+                                "采用 AES-CTR 沙盒流式加密与 PBKDF2 密码哈希保护",
+                                "Protected by AES-CTR streaming encryption & salted PBKDF2 hash",
+                            )
+                        } else {
+                            liquidText(
+                                "当前未设置密码，可直接进入；视频仍受 AES-CTR 加密保护",
+                                "No PIN set; open directly with AES-CTR encrypted storage",
+                            )
+                        },
                         value = if (state.hasVaultPin) liquidText("修改", "Change") else liquidText("设置", "Set Up"),
                         onClick = callbacks.onOpenVaultPinSettings,
                     )
-                    if (state.biometricVaultAvailable) {
+                    if (state.hasVaultPin) {
+                        LiquidGlassDivider()
+                        SettingsOptionRow(
+                            title = liquidText("移除保险箱 PIN 密码", "Remove Vault PIN"),
+                            subtitle = liquidText(
+                                "验证当前密码后清除，后续无需密码即可进入保险箱",
+                                "Verify current PIN to disable password lock for the vault",
+                            ),
+                            value = liquidText("移除", "Remove"),
+                            onClick = callbacks.onRequestRemoveVaultPin,
+                        )
+                    }
+                    if (state.biometricVaultAvailable && state.hasVaultPin) {
                         LiquidGlassDivider()
                         SettingsSwitchRow(
                             title = liquidText("启用指纹 / 面容快捷解锁", "Biometric Unlock"),
@@ -567,16 +566,6 @@ fun SettingsScreen(
                             onCheckedChange = callbacks.onToggleBiometricVault,
                         )
                     }
-                    LiquidGlassDivider()
-                    SettingsSwitchRow(
-                        title = liquidText("隐藏首页顶部小锁入口", "Hide Top Bar Vault Icon"),
-                        subtitle = liquidText(
-                            "开启后首页不再显示小锁，长按【视频】页顶部标题即可唤醒保险箱",
-                            "Long press the Videos top bar title to open Vault when hidden",
-                        ),
-                        checked = state.hideVaultEntrance,
-                        onCheckedChange = callbacks.onToggleHideVaultEntrance,
-                    )
                 }
             }
 
@@ -680,6 +669,20 @@ private fun resumeStrategyLabel(strategy: ResumeStrategy): String = when (strate
     ResumeStrategy.AlwaysResume -> liquidText("自动续播", "Always Resume")
     ResumeStrategy.AskEveryTime -> liquidText("每次询问", "Ask Every Time")
     ResumeStrategy.StartFromBeginning -> liquidText("从头播放", "Start Over")
+}
+
+@Composable
+private fun verticalSwipeActionLabel(action: VerticalSwipeGestureAction): String = when (action) {
+    VerticalSwipeGestureAction.Brightness -> liquidText("调节亮度", "Brightness")
+    VerticalSwipeGestureAction.Volume -> liquidText("调节音量", "Volume")
+    VerticalSwipeGestureAction.None -> liquidText("关闭", "Off")
+}
+
+@Composable
+private fun videoSectionLabel(section: VideoSectionTab): String = when (section) {
+    VideoSectionTab.AllVideos -> liquidText("全部视频", "All Videos")
+    VideoSectionTab.Folders -> liquidText("文件夹", "Folders")
+    VideoSectionTab.Playlists -> liquidText("片单", "Playlists")
 }
 
 @Composable
@@ -834,12 +837,19 @@ private fun <T> showSingleChoiceSheet(
         title = title,
         subtitle = subtitle,
     ) { dismiss ->
+        val rowShape = ContinuousRoundedCornerShape(12.dp)
         options.forEachIndexed { index, (optionValue, label) ->
             if (index > 0) LiquidGlassDivider(horizontalPadding = 6.dp)
+            val interactionSource = remember { MutableInteractionSource() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
+                    .clip(rowShape)
+                    .liquidPressHighlight(interactionSource, rowShape)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                    ) {
                         onSelect(optionValue)
                         dismiss()
                     }

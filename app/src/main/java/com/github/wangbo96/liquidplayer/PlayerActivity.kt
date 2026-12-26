@@ -41,12 +41,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -81,19 +86,14 @@ import com.github.wangbo96.liquidplayer.player.LiquidPlayerController
 import com.github.wangbo96.liquidplayer.player.PlaybackQueueItem
 import com.github.wangbo96.liquidplayer.player.PlayerGestureCallbacks
 import com.github.wangbo96.liquidplayer.player.PlayerGestureController
-import com.github.wangbo96.liquidplayer.player.ScreenshotRequest
-import com.github.wangbo96.liquidplayer.player.ScreenshotResult
 import com.github.wangbo96.liquidplayer.player.SubtitleSourceMode
 import com.github.wangbo96.liquidplayer.player.SystemBrightnessVolumeHelper
 import com.github.wangbo96.liquidplayer.player.VideoPlayerSurface
-import com.github.wangbo96.liquidplayer.player.VideoScreenshotHelper
 import com.github.wangbo96.liquidplayer.ui.PlayerLaunchContract
 import com.github.wangbo96.liquidplayer.ui.PlayerLaunchRequest
 import com.github.wangbo96.liquidplayer.ui.toDataAspectRatio
 import com.github.wangbo96.liquidplayer.ui.toDataSubtitleStyle
 import com.github.wangbo96.liquidplayer.ui.toPlayerGestureConfig
-import com.github.wangbo96.liquidplayer.ui.toPlayerScreenshotFormat
-import com.github.wangbo96.liquidplayer.ui.toPlayerScreenshotRule
 import com.github.wangbo96.liquidplayer.ui.toUiAspectRatio
 import com.github.wangbo96.liquidplayer.ui.toUiDecoderMode
 import com.github.wangbo96.liquidplayer.ui.toUiDlnaCastState
@@ -118,7 +118,7 @@ import kotlin.math.roundToInt
 /**
  * 全屏液态玻璃视频播放 Activity：
  * - 串联 Media3 + FFmpeg 软硬解播放引擎、`VideoPlayerSurface`（FullRefraction 实时视频光学折射）、
- *   `PlayerHudOverlay`、全套手势状态机、可拖拽自定义字幕与样式面板、音效、截图、PiP、后台伴音与 DLNA 投屏；
+ *   `PlayerHudOverlay`、全套手势状态机、可拖拽自定义字幕与样式面板、音效、PiP、后台伴音与 DLNA 投屏；
  * - 隐私红线：播放私密保险箱 `liquidvault://` 视频时强制开启 `FLAG_SECURE` 防截屏防偷窥，
  *   并禁止以明文 HTTP 方式投屏至局域网 DLNA 设备，且播放进度隔离写入 `VaultVideo` 而不污染公开历史。
  */
@@ -414,16 +414,27 @@ class PlayerActivity : FragmentActivity() {
             controlsVisible = false
         }
 
-        // 双击/锁屏瞬态手势提示 900ms 自动消隐；锁屏状态下点按屏幕时同时唤醒左侧解锁玻璃球
+        // 双击/锁屏/锁定倍速瞬态手势提示自动消隐；锁屏状态下点按屏幕时同时唤醒左侧解锁玻璃球
         LaunchedEffect(gestureState.indicator) {
             val indicator = gestureState.indicator
             if (indicator is GestureIndicator.ScreenLockedHint) {
                 controlsVisible = true
                 interactionNonce++
             }
-            if (indicator is GestureIndicator.DoubleTap || indicator is GestureIndicator.ScreenLockedHint) {
-                delay(900L)
-                gestureController.clearIndicator()
+            when (indicator) {
+                is GestureIndicator.DoubleTap,
+                is GestureIndicator.ScreenLockedHint,
+                -> {
+                    delay(900L)
+                    gestureController.clearIndicator()
+                }
+                is GestureIndicator.LongPressSpeedLocked,
+                is GestureIndicator.LongPressSpeedUnlocked,
+                -> {
+                    delay(1_200L)
+                    gestureController.clearIndicator()
+                }
+                else -> Unit
             }
         }
 
@@ -625,6 +636,20 @@ class PlayerActivity : FragmentActivity() {
                     controller.stopTemporarySpeed()
                 }
 
+                override fun onLongPressSpeedLock(speed: Float) {
+                    controller.lockTemporarySpeed(speed)
+                    interactionNonce++
+                }
+
+                override fun onLongPressSpeedUnlock(): Float {
+                    val restored = controller.unlockGestureLockedSpeed()
+                    interactionNonce++
+                    return restored
+                }
+
+                override fun isLongPressSpeedLocked(): Boolean =
+                    controller.state.value.isSpeedLockedByGesture
+
                 override fun getCurrentPositionMs(): Long = controller.state.value.positionMs
                 override fun getDurationMs(): Long = controller.state.value.durationMs
                 override fun getCurrentBrightness(): Float = brightnessVolumeHelper.getCurrentBrightness(window)
@@ -663,6 +688,8 @@ class PlayerActivity : FragmentActivity() {
             decoderMode = playerState.decoderMode,
             playbackSpeed = playerState.playbackSpeed,
             isLongPressSpeedActive = playerState.isTemporarySpeedActive,
+            isSpeedLocked = playerState.isSpeedLockedByGesture,
+            lockedSpeedRestoreTarget = playerState.speedBeforeGestureLock,
             aspectRatioMode = aspectRatioMode,
             isMirrored = gestureState.transform.isMirrored,
             zoomScale = gestureState.transform.scale,
@@ -718,9 +745,12 @@ class PlayerActivity : FragmentActivity() {
             val resolvedTier = LocalGlassRenderTier.current
             val videoBackdrop = if (resolvedTier.usesRealtimeBackdrop) rememberLayerBackdrop() else null
             val playerBackdrop: Backdrop = videoBackdrop ?: emptyBackdrop()
+            val density = LocalDensity.current
+            val hapticFeedback = LocalHapticFeedback.current
             val touchSlopPx = LocalViewConfiguration.current.touchSlop
             val longPressTimeoutMs = LocalViewConfiguration.current.longPressTimeoutMillis
             val doubleTapTimeoutMs = LocalViewConfiguration.current.doubleTapTimeoutMillis
+            val longPressLockThresholdPx = with(density) { 56.dp.toPx() }
 
             Box(
                 modifier = Modifier
@@ -741,17 +771,19 @@ class PlayerActivity : FragmentActivity() {
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Layer 1：全屏播放手势捕获层（单击/双击/长按 2x/亮度/音量/快进退/双指缩放平移）
+                // Layer 1：全屏播放手势捕获层（单击/双击/长按 2x 与下滑锁定/亮度/音量/快进退/双指缩放平移）
                 if (!isInPipModeState.value) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(viewportSize, touchSlopPx, gestureCallbacks) {
+                            .pointerInput(viewportSize, touchSlopPx, longPressLockThresholdPx, gestureCallbacks) {
                                 detectPlayerGestures(
                                     viewportSize = viewportSize,
                                     touchSlopPx = touchSlopPx,
                                     longPressTimeoutMs = longPressTimeoutMs,
                                     doubleTapTimeoutMs = doubleTapTimeoutMs,
+                                    longPressLockThresholdPx = longPressLockThresholdPx,
+                                    hapticFeedback = hapticFeedback,
                                     gestureController = gestureController,
                                     callbacks = gestureCallbacks,
                                 )
@@ -854,6 +886,18 @@ class PlayerActivity : FragmentActivity() {
                                 }
                                 interactionNonce++
                             },
+                            onUnlockLockedSpeed = {
+                                val restored = controller.unlockGestureLockedSpeed()
+                                val speedLabel = when {
+                                    abs(restored - restored.roundToInt()) < 0.01f -> "${restored.roundToInt()}x"
+                                    abs(restored * 10f - (restored * 10f).roundToInt()) < 0.01f -> {
+                                        String.format(Locale.US, "%.1fx", restored)
+                                    }
+                                    else -> String.format(Locale.US, "%.2fx", restored)
+                                }
+                                toastHostState.enqueue("已恢复 $speedLabel 倍速")
+                                interactionNonce++
+                            },
                             onChangeAspectRatio = { mode ->
                                 aspectRatioMode = mode
                                 if (prefs.rememberAspectRatio) {
@@ -915,42 +959,6 @@ class PlayerActivity : FragmentActivity() {
                                     SleepTimerMode.EndOfCurrentVideo -> {
                                         container.playerSessionStore.startSleepTimerEndOfCurrentVideo()
                                         toastHostState.enqueue("将在播完当前视频后自动停止")
-                                    }
-                                }
-                                interactionNonce++
-                            },
-                            onTakeScreenshot = {
-                                val currentItem = playerState.currentItem ?: return@PlayerHudCallbacks
-                                // 隐私防窥红线：阻止 TextureView.bitmap 绕过 FLAG_SECURE 将私密视频明文帧写入公开相册
-                                if (isPrivateVideo || VaultCipherDataSource.isVaultUri(currentItem.uri)) {
-                                    toastHostState.enqueue(
-                                        "私密保险箱视频已受隐私保护，禁止截屏保存至公开相册",
-                                        LiquidToastDuration.Long,
-                                    )
-                                    interactionNonce++
-                                    return@PlayerHudCallbacks
-                                }
-                                coroutineScope.launch {
-                                    val result = VideoScreenshotHelper.captureAndSave(
-                                        context = this@PlayerActivity,
-                                        request = ScreenshotRequest(
-                                            videoTitle = currentItem.title,
-                                            positionMs = playerState.positionMs,
-                                            videoUri = currentItem.uri,
-                                            isMirrored = gestureState.transform.isMirrored,
-                                            namingRule = prefs.screenshotNamingMode.toPlayerScreenshotRule(),
-                                            format = prefs.screenshotFormat.toPlayerScreenshotFormat(),
-                                        ),
-                                        textureView = activeTextureView,
-                                        surfaceView = activeSurfaceView,
-                                    )
-                                    when (result) {
-                                        is ScreenshotResult.Success -> {
-                                            toastHostState.enqueue("截图已保存：${result.fileName}")
-                                        }
-                                        is ScreenshotResult.Failure -> {
-                                            toastHostState.enqueue(result.message)
-                                        }
                                     }
                                 }
                                 interactionNonce++
@@ -1310,7 +1318,7 @@ class PlayerActivity : FragmentActivity() {
 
 /**
  * 统一全屏播放手势识别器：
- * 在单个 `awaitEachGesture` 状态机中无冲突地协调单击、双击、长按按住 2x 倍速、
+ * 在单个 `awaitEachGesture` 状态机中无冲突地协调单击、双击、长按按住 2x 倍速与下滑锁定、
  * 单指拖拽（亮度/音量/进度气泡）以及双指缩放平移，避免多个手势监听互相抢夺事件。
  */
 private suspend fun PointerInputScope.detectPlayerGestures(
@@ -1318,6 +1326,8 @@ private suspend fun PointerInputScope.detectPlayerGestures(
     touchSlopPx: Float,
     longPressTimeoutMs: Long,
     doubleTapTimeoutMs: Long,
+    longPressLockThresholdPx: Float,
+    hapticFeedback: HapticFeedback,
     gestureController: PlayerGestureController,
     callbacks: PlayerGestureCallbacks,
 ) {
@@ -1336,6 +1346,8 @@ private suspend fun PointerInputScope.detectPlayerGestures(
         var movedBeyondSlop = false
         var multiTouchUsed = false
         var longPressTriggered = false
+        var longPressAnchorY = startPos.y
+        var latestSinglePointerY = startPos.y
         var singleDragStarted = false
 
         try {
@@ -1352,11 +1364,14 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                     awaitPointerEvent()
                 }
 
-                // 达到长按阈值且手指未移动：触发按住 2x 临时倍速
+                // 达到长按阈值且手指未移动：触发按住 2x 临时倍速，记录锚点纵坐标用于检测下滑锁定
                 if (event == null) {
                     longPressTriggered = true
+                    longPressAnchorY = latestSinglePointerY
                     pendingSingleTapActive = false
-                    gestureController.onLongPressStart(callbacks)
+                    if (gestureController.onLongPressStart(callbacks)) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
                     continue
                 }
 
@@ -1364,10 +1379,32 @@ private suspend fun PointerInputScope.detectPlayerGestures(
 
                 // 全部手指离开屏幕
                 if (pressedPointers.isEmpty()) {
+                    val isCancelled = event.changes.any { it.isConsumed }
                     when {
                         longPressTriggered -> {
                             longPressTriggered = false
-                            gestureController.onLongPressEnd(callbacks)
+                            if (!isCancelled) {
+                                val releaseY = event.changes.firstOrNull()?.position?.y
+                                if (releaseY != null) {
+                                    val lockThresholdPx = PlayerGestureController.computeLongPressLockThresholdPx(
+                                        anchorY = longPressAnchorY,
+                                        viewportHeight = height,
+                                        preferredThresholdPx = longPressLockThresholdPx,
+                                        touchSlopPx = touchSlopPx,
+                                    )
+                                    val crossed = gestureController.onLongPressMove(
+                                        deltaYFromAnchor = releaseY - longPressAnchorY,
+                                        lockThresholdPx = lockThresholdPx,
+                                    )
+                                    if (crossed) {
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                }
+                            }
+                            gestureController.onLongPressEnd(
+                                callbacks = callbacks,
+                                commitLockIfReady = !isCancelled,
+                            )
                         }
                         multiTouchUsed -> {
                             multiTouchUsed = false
@@ -1375,9 +1412,12 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                         }
                         singleDragStarted -> {
                             singleDragStarted = false
-                            gestureController.onDragEnd(commitSeek = true, callbacks = callbacks)
+                            gestureController.onDragEnd(
+                                commitSeek = !isCancelled,
+                                callbacks = callbacks,
+                            )
                         }
-                        !movedBeyondSlop -> {
+                        !movedBeyondSlop && !isCancelled -> {
                             val upTimeMs = System.currentTimeMillis()
                             val withinDoubleTapWindow = pendingSingleTapActive &&
                                 (upTimeMs - lastTapTimeMs) <= doubleTapTimeoutMs &&
@@ -1410,7 +1450,10 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                 if (pressedPointers.size >= 2) {
                     if (longPressTriggered) {
                         longPressTriggered = false
-                        gestureController.onLongPressEnd(callbacks)
+                        gestureController.onLongPressEnd(
+                            callbacks = callbacks,
+                            commitLockIfReady = false,
+                        )
                     }
                     if (singleDragStarted) {
                         singleDragStarted = false
@@ -1437,13 +1480,37 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                     continue
                 }
 
-                // 长按 2x 生效期间保持倍速，忽略小幅手抖直至松手
-                if (longPressTriggered || multiTouchUsed) {
+                if (multiTouchUsed) {
                     continue
                 }
 
-                // 单指滑动处理（亮度 / 音量 / 进度气泡）
                 val activeChange = pressedPointers.first()
+
+                // 长按 2x 生效期间：跟踪手指下滑位移，达到阈值进入“松手锁定 2x”态，上滑回撤则取消锁定
+                if (longPressTriggered) {
+                    val deltaYFromAnchor = activeChange.position.y - longPressAnchorY
+                    val lockThresholdPx = PlayerGestureController.computeLongPressLockThresholdPx(
+                        anchorY = longPressAnchorY,
+                        viewportHeight = height,
+                        preferredThresholdPx = longPressLockThresholdPx,
+                        touchSlopPx = touchSlopPx,
+                    )
+                    val crossedIntoLockReady = gestureController.onLongPressMove(
+                        deltaYFromAnchor = deltaYFromAnchor,
+                        lockThresholdPx = lockThresholdPx,
+                    )
+                    if (crossedIntoLockReady) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    if (activeChange.positionChanged()) {
+                        activeChange.consume()
+                    }
+                    continue
+                }
+
+                latestSinglePointerY = activeChange.position.y
+
+                // 单指滑动处理（亮度 / 音量 / 进度气泡）
                 val delta = activeChange.position - activeChange.previousPosition
                 val distFromStart = hypot(
                     (activeChange.position.x - startPos.x).toDouble(),
@@ -1483,7 +1550,10 @@ private suspend fun PointerInputScope.detectPlayerGestures(
         } finally {
             // 手势协程因旋转屏幕或页面退场被取消时，强制收尾避免遗留在拖动预览或长按倍速状态
             if (longPressTriggered) {
-                gestureController.onLongPressEnd(callbacks)
+                gestureController.onLongPressEnd(
+                    callbacks = callbacks,
+                    commitLockIfReady = false,
+                )
             }
             if (singleDragStarted) {
                 gestureController.onDragEnd(commitSeek = true, callbacks = callbacks)

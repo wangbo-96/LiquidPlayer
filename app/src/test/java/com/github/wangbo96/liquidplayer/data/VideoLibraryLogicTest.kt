@@ -2,16 +2,27 @@ package com.github.wangbo96.liquidplayer.data
 
 import com.github.wangbo96.liquidplayer.data.media.VideoItem
 import com.github.wangbo96.liquidplayer.data.media.VideoLibraryRepository
+import com.github.wangbo96.liquidplayer.data.prefs.DefaultVideoSection
+import com.github.wangbo96.liquidplayer.data.prefs.LibraryViewMode
+import com.github.wangbo96.liquidplayer.data.prefs.PlayerPreferences
 import com.github.wangbo96.liquidplayer.data.prefs.SortOrder
 import com.github.wangbo96.liquidplayer.data.prefs.VideoSortBy
+import com.github.wangbo96.liquidplayer.design.components.computeDragSelectionKeys
+import com.github.wangbo96.liquidplayer.design.components.computeEdgeAutoScrollVelocity
+import com.github.wangbo96.liquidplayer.design.model.VideoSectionTab
+import com.github.wangbo96.liquidplayer.design.model.VideoViewMode
+import com.github.wangbo96.liquidplayer.ui.toDataDefaultVideoSection
+import com.github.wangbo96.liquidplayer.ui.toDataViewMode
+import com.github.wangbo96.liquidplayer.ui.toUiFolderItem
+import com.github.wangbo96.liquidplayer.ui.toUiVideoSection
+import com.github.wangbo96.liquidplayer.ui.toUiViewMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 验证视频库核心纯逻辑：黑名单目录过滤、8 维排序、平铺文件夹聚合与树状目录构建。
+ * 验证视频库核心纯逻辑：黑名单目录过滤、8 维排序、平铺文件夹聚合与视图模式映射。
  */
 class VideoLibraryLogicTest {
 
@@ -141,7 +152,7 @@ class VideoLibraryLogicTest {
     }
 
     @Test
-    fun buildFlatFoldersAndDirectoryTreeWorkAccurately() {
+    fun buildFlatFoldersAggregatesVideosAndRelativePathsAccurately() {
         val videos = listOf(
             sampleVideo(
                 key = "1",
@@ -149,7 +160,8 @@ class VideoLibraryLogicTest {
                 folderPath = "/storage/emulated/0",
                 relativePath = "",
                 durationMs = 10_000L,
-                sizeBytes = 100L
+                sizeBytes = 100L,
+                dateModifiedSec = 100L
             ),
             sampleVideo(
                 key = "2",
@@ -157,7 +169,8 @@ class VideoLibraryLogicTest {
                 folderPath = "/storage/emulated/0/Movies",
                 relativePath = "Movies",
                 durationMs = 20_000L,
-                sizeBytes = 200L
+                sizeBytes = 200L,
+                dateModifiedSec = 200L
             ),
             sampleVideo(
                 key = "3",
@@ -165,33 +178,115 @@ class VideoLibraryLogicTest {
                 folderPath = "/storage/emulated/0/Movies/Anime",
                 relativePath = "Movies/Anime",
                 durationMs = 30_000L,
-                sizeBytes = 300L
+                sizeBytes = 300L,
+                dateModifiedSec = 300L
             ),
             sampleVideo(
                 key = "4",
+                displayName = "ep02.mkv",
+                folderPath = "/storage/emulated/0/Movies/Anime",
+                relativePath = "Movies/Anime",
+                durationMs = 45_000L,
+                sizeBytes = 500L,
+                dateModifiedSec = 500L
+            ),
+            sampleVideo(
+                key = "5",
                 displayName = "cam.mp4",
                 folderPath = "/storage/emulated/0/DCIM/Camera",
                 relativePath = "DCIM/Camera",
                 durationMs = 40_000L,
-                sizeBytes = 400L
+                sizeBytes = 400L,
+                dateModifiedSec = 400L
             )
         )
 
         val flat = VideoLibraryRepository.buildFlatFolders(videos)
         assertEquals(4, flat.size)
+        assertEquals(listOf("0", "Anime", "Camera", "Movies"), flat.map { it.folderName })
 
-        // 根目录：1 个直属视频 + 2 个顶层子目录（DCIM、Movies）
-        val rootLevel = VideoLibraryRepository.buildDirectoryTree(videos, "")
-        assertNull(rootLevel.parentTreePath)
-        assertEquals(1, rootLevel.directVideos.size)
-        assertEquals(listOf("DCIM", "Movies"), rootLevel.childFolders.map { it.folderName })
-        assertEquals(2, rootLevel.childFolders.first { it.folderName == "Movies" }.videoCount)
+        val flatAnime = flat.first { it.folderName == "Anime" }
+        assertEquals("Movies/Anime", flatAnime.relativePath)
+        assertEquals(2, flatAnime.videoCount)
+        assertEquals(75_000L, flatAnime.totalDurationMs)
+        assertEquals(800L, flatAnime.totalSizeBytes)
+        assertEquals("content://media/external/video/media/4", flatAnime.coverUri)
+        assertEquals("Movies/Anime", flatAnime.toUiFolderItem().relativePath)
+    }
 
-        // Movies 层：1 个直属视频（movie.mp4）+ 1 个子目录（Movies/Anime）
-        val moviesLevel = VideoLibraryRepository.buildDirectoryTree(videos, "Movies")
-        assertEquals("", moviesLevel.parentTreePath)
-        assertEquals(listOf("Root", "Movies"), moviesLevel.breadcrumbs.map { it.label })
-        assertEquals(listOf("2"), moviesLevel.directVideos.map { it.mediaKey })
-        assertEquals(listOf("Movies/Anime"), moviesLevel.childFolders.map { it.folderPath })
+    @Test
+    fun libraryViewModeOnlyHasListAndGridWithCleanRoundTrip() {
+        assertEquals(listOf(LibraryViewMode.LIST, LibraryViewMode.GRID), LibraryViewMode.entries)
+        assertEquals(listOf(VideoViewMode.List, VideoViewMode.Grid), VideoViewMode.entries)
+        for (mode in VideoViewMode.entries) {
+            assertEquals(mode, mode.toDataViewMode().toUiViewMode())
+        }
+    }
+
+    @Test
+    fun dragSelectionComputesForwardReverseBacktrackAndDeselectRangesAccurately() {
+        val keys = listOf("v0", "v1", "v2", "v3", "v4", "v5")
+        val initial = setOf("v0")
+
+        // 向下滑选 1..4，保留初始已选的 v0
+        val forward = computeDragSelectionKeys(
+            orderedKeys = keys,
+            initialSelectedKeys = initial,
+            anchorIndex = 1,
+            currentIndex = 4,
+            selectRange = true,
+        )
+        assertEquals(setOf("v0", "v1", "v2", "v3", "v4"), forward)
+
+        // 手指不松手回滑至 2，3 与 4 自动撤销选中
+        val backtrack = computeDragSelectionKeys(
+            orderedKeys = keys,
+            initialSelectedKeys = initial,
+            anchorIndex = 1,
+            currentIndex = 2,
+            selectRange = true,
+        )
+        assertEquals(setOf("v0", "v1", "v2"), backtrack)
+
+        // 从已选项 4 向上反向拖动取消选中 4..2，保留 v0、v1 与 v5
+        val deselect = computeDragSelectionKeys(
+            orderedKeys = keys,
+            initialSelectedKeys = setOf("v0", "v1", "v2", "v3", "v4", "v5"),
+            anchorIndex = 4,
+            currentIndex = 2,
+            selectRange = false,
+        )
+        assertEquals(setOf("v0", "v1", "v5"), deselect)
+    }
+
+    @Test
+    fun edgeAutoScrollVelocityRampsNearTopAndBottomOnly() {
+        val viewport = 1000f
+        // 中间安全区不自动滚动
+        assertEquals(0f, computeEdgeAutoScrollVelocity(500f, viewport, 150f, 150f, 200f, 800f), 0.01f)
+        // 靠近顶部向上滚动（负值）且越近越快
+        val topGentle = computeEdgeAutoScrollVelocity(120f, viewport, 150f, 150f, 200f, 800f)
+        val topEdge = computeEdgeAutoScrollVelocity(0f, viewport, 150f, 150f, 200f, 800f)
+        assertTrue(topGentle < 0f)
+        assertTrue(topEdge < topGentle)
+        assertEquals(-800f, topEdge, 0.01f)
+        // 靠近底部向下滚动（正值）且越近越快
+        val bottomGentle = computeEdgeAutoScrollVelocity(880f, viewport, 150f, 150f, 200f, 800f)
+        val bottomEdge = computeEdgeAutoScrollVelocity(1000f, viewport, 150f, 150f, 200f, 800f)
+        assertTrue(bottomGentle > 0f)
+        assertTrue(bottomEdge > bottomGentle)
+        assertEquals(800f, bottomEdge, 0.01f)
+    }
+
+    @Test
+    fun defaultVideoSectionRoundTripMatchesAllModules() {
+        assertEquals(DefaultVideoSection.ALL_VIDEOS, PlayerPreferences().defaultVideoSection)
+        assertEquals(VideoSectionTab.AllVideos, DefaultVideoSection.ALL_VIDEOS.toUiVideoSection())
+        assertEquals(VideoSectionTab.Folders, DefaultVideoSection.FOLDERS.toUiVideoSection())
+        assertEquals(VideoSectionTab.Playlists, DefaultVideoSection.PLAYLISTS.toUiVideoSection())
+
+        for (tab in VideoSectionTab.entries) {
+            assertEquals(tab, tab.toDataDefaultVideoSection().toUiVideoSection())
+        }
     }
 }

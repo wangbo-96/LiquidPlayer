@@ -1,27 +1,17 @@
 package com.github.wangbo96.liquidplayer.design.glass
 
-import android.content.Context
-import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalContentBackdrop
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
@@ -31,16 +21,11 @@ import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
 import kotlin.math.max
 
 /**
  * 全屏全局壁纸层（Layer 0）：
- * - 默认渲染纯净无色日夜流光渐变底图与柔和环境光晕；
- * - 支持传入本地文件路径 / `content://` URI（[customWallpaperPath]）、预加载 [customWallpaperBitmap]
- *   或自定义插槽 [wallpaperContent] 作为自定义壁纸，并自动叠加柔和可读性面纱；
+ * - 渲染纯净无色日夜流光渐变底图与柔和环境光晕；
  * - 若传入 [wallBackdrop]，自动挂载 `Modifier.layerBackdrop(wallBackdrop)` 供上层卡片实时光学折射采样。
  */
 @Composable
@@ -48,32 +33,9 @@ fun LiquidWallpaperLayer(
     modifier: Modifier = Modifier,
     isNight: Boolean = LocalIsNight.current,
     frostedForTextPage: Boolean = false,
-    customWallpaperPath: String? = null,
-    customWallpaperBitmap: ImageBitmap? = null,
-    wallpaperContent: (@Composable () -> Unit)? = null,
     wallBackdrop: LayerBackdrop? = null,
 ) {
-    val context = LocalContext.current
     val windowBgColor = LiquidPlayerTheme.colors.windowBackground
-
-    val decodedWallpaper by produceState<ImageBitmap?>(
-        initialValue = customWallpaperBitmap,
-        key1 = customWallpaperPath,
-        key2 = customWallpaperBitmap,
-    ) {
-        if (customWallpaperBitmap != null) {
-            value = customWallpaperBitmap
-            return@produceState
-        }
-        val path = customWallpaperPath?.takeIf { it.isNotBlank() }
-        if (path == null) {
-            value = null
-            return@produceState
-        }
-        value = withContext(Dispatchers.IO) {
-            decodeSampledWallpaper(context = context, pathOrUri = path)
-        }
-    }
 
     val backdropModifier = if (wallBackdrop != null) {
         modifier.fillMaxSize().layerBackdrop(wallBackdrop)
@@ -82,88 +44,12 @@ fun LiquidWallpaperLayer(
     }
 
     Box(modifier = backdropModifier.background(windowBgColor)) {
-        when {
-            wallpaperContent != null -> {
-                wallpaperContent()
-                CustomWallpaperScrim(isNight = isNight, frostedForTextPage = frostedForTextPage)
-            }
-
-            decodedWallpaper != null -> {
-                Image(
-                    bitmap = decodedWallpaper!!,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                CustomWallpaperScrim(isNight = isNight, frostedForTextPage = frostedForTextPage)
-            }
-
-            else -> {
-                DefaultLiquidWallpaper(
-                    isNight = isNight,
-                    frostedForTextPage = frostedForTextPage,
-                )
-            }
-        }
+        DefaultLiquidWallpaper(
+            isNight = isNight,
+            frostedForTextPage = frostedForTextPage,
+        )
     }
 }
-
-@Composable
-private fun CustomWallpaperScrim(
-    isNight: Boolean,
-    frostedForTextPage: Boolean,
-) {
-    val veilColor = when {
-        isNight && frostedForTextPage -> Color(0x660B0E14)
-        isNight -> Color(0x4D0B0E14)
-        frostedForTextPage -> Color(0x52F5F7FA)
-        else -> Color(0x30FFFFFF)
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(veilColor),
-    )
-}
-
-/**
- * 在后台线程安全降采样解码用户自定义壁纸，避免超大图片引发内存溢出。
- */
-private fun decodeSampledWallpaper(
-    context: Context,
-    pathOrUri: String,
-    maxDimensionPx: Int = 1920,
-): ImageBitmap? {
-    return runCatching {
-        val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openWallpaperStream(context, pathOrUri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOptions)
-        }
-        val rawW = boundsOptions.outWidth
-        val rawH = boundsOptions.outHeight
-        if (rawW <= 0 || rawH <= 0) return null
-
-        var sampleSize = 1
-        while (rawW / sampleSize > maxDimensionPx || rawH / sampleSize > maxDimensionPx) {
-            sampleSize *= 2
-        }
-
-        val decodeOptions = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-        }
-        openWallpaperStream(context, pathOrUri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOptions)?.asImageBitmap()
-        }
-    }.getOrNull()
-}
-
-private fun openWallpaperStream(context: Context, pathOrUri: String) =
-    if (pathOrUri.startsWith("content://") || pathOrUri.startsWith("file://")) {
-        context.contentResolver.openInputStream(Uri.parse(pathOrUri))
-    } else {
-        val file = File(pathOrUri)
-        if (file.exists() && file.canRead()) file.inputStream() else null
-    }
 
 @Composable
 private fun DefaultLiquidWallpaper(
@@ -242,9 +128,6 @@ private fun DefaultLiquidWallpaper(
 fun LiquidBackdropContainer(
     modifier: Modifier = Modifier,
     frostedForTextPage: Boolean = false,
-    customWallpaperPath: String? = null,
-    customWallpaperBitmap: ImageBitmap? = null,
-    wallpaperContent: (@Composable () -> Unit)? = null,
     overlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -275,9 +158,6 @@ fun LiquidBackdropContainer(
             ) {
                 LiquidWallpaperLayer(
                     frostedForTextPage = frostedForTextPage,
-                    customWallpaperPath = customWallpaperPath,
-                    customWallpaperBitmap = customWallpaperBitmap,
-                    wallpaperContent = wallpaperContent,
                     wallBackdrop = wallLayerBackdrop,
                 )
                 content()

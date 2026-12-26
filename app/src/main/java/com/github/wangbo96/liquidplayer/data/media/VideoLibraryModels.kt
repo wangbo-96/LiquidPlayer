@@ -1,8 +1,10 @@
 package com.github.wangbo96.liquidplayer.data.media
 
 import android.content.IntentSender
+import android.net.Uri
 import com.github.wangbo96.liquidplayer.data.db.MediaEntity
 import com.github.wangbo96.liquidplayer.data.db.PlayHistoryEntity
+import java.io.File
 
 /**
  * 媒体库展示用的视频聚合模型（合并 AllMedias 元数据与 PlayHistory 续播状态）。
@@ -28,11 +30,37 @@ data class VideoItem(
     val audioCodec: String,
     val bitrateBps: Long,
     val isHiddenSource: Boolean,
+    val customCoverPath: String = "",
+    val customCoverUpdatedAtMs: Long = 0L,
     val lastPositionMs: Long = 0L,
     val lastPlayedAtMs: Long = 0L,
     val playCount: Int = 0,
     val completed: Boolean = false
 ) {
+    /** 是否存在有效自定义封面文件 */
+    val hasCustomCover: Boolean
+        get() = customCoverPath.isNotBlank() && File(customCoverPath).let { it.exists() && it.isFile }
+
+    /**
+     * 实际展示用的缩略图 URI：优先使用用户手动选取的自定义封面（附加时间戳破除 Coil 缓存），
+     * 否则回退至视频本身 URI 交由智能抽帧管线处理。
+     */
+    val effectiveThumbnailUri: String
+        get() {
+            if (hasCustomCover) {
+                val baseUri = Uri.fromFile(File(customCoverPath))
+                return if (customCoverUpdatedAtMs > 0L) {
+                    baseUri.buildUpon()
+                        .appendQueryParameter("v", customCoverUpdatedAtMs.toString())
+                        .build()
+                        .toString()
+                } else {
+                    baseUri.toString()
+                }
+            }
+            return contentUri
+        }
+
     /** 播放进度比例（0.0-1.0），用于缩略图底部进度条展示 */
     val progressFraction: Float
         get() {
@@ -67,6 +95,8 @@ data class VideoItem(
                 audioCodec = media.audioCodec,
                 bitrateBps = media.bitrateBps,
                 isHiddenSource = media.isHiddenSource,
+                customCoverPath = media.customCoverPath,
+                customCoverUpdatedAtMs = media.customCoverUpdatedAtMs,
                 lastPositionMs = history?.lastPositionMs ?: 0L,
                 lastPlayedAtMs = history?.lastPlayedAtMs ?: 0L,
                 playCount = history?.playCount ?: 0,
@@ -80,10 +110,12 @@ data class VideoItem(
  * 平铺文件夹视图的单个文件夹汇总信息。
  */
 data class FolderSummary(
-    /** 归一化文件夹路径（用于钻取与加入黑名单） */
+    /** 归一化文件夹绝对路径（用于钻取与加入黑名单） */
     val folderPath: String,
     /** 展示名称（末级目录名） */
     val folderName: String,
+    /** 相对存储根目录的完整路径（例如 "DCIM/Camera"，根目录为空串） */
+    val relativePath: String = "",
     /** 包含视频数量 */
     val videoCount: Int,
     /** 视频总时长（毫秒） */
@@ -94,27 +126,6 @@ data class FolderSummary(
     val latestModifiedSec: Long,
     /** 封面缩略图 URI */
     val coverUri: String?
-)
-
-/**
- * 树状目录面包屑节点。
- */
-data class FolderBreadcrumb(
-    /** 从存储根开始的相对目录路径（根目录为空串 ""） */
-    val treePath: String,
-    /** 展示给用户的目录名 */
-    val label: String
-)
-
-/**
- * 树状目录单层视图快照：包含当前路径面包屑、直属子文件夹以及当前目录下的视频。
- */
-data class FolderTreeLevel(
-    val currentTreePath: String,
-    val parentTreePath: String?,
-    val breadcrumbs: List<FolderBreadcrumb>,
-    val childFolders: List<FolderSummary>,
-    val directVideos: List<VideoItem>
 )
 
 /**

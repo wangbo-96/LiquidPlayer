@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,11 +16,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.Backspace
 import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Add
+import com.github.wangbo96.liquidplayer.design.icons.rounded.CameraAlt
 import com.github.wangbo96.liquidplayer.design.icons.rounded.Checklist
 import com.github.wangbo96.liquidplayer.design.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -70,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -91,6 +98,8 @@ import com.github.wangbo96.liquidplayer.design.components.LiquidModalHost
 import com.github.wangbo96.liquidplayer.design.components.LiquidTextInputResult
 import com.github.wangbo96.liquidplayer.design.components.LiquidTopBar
 import com.github.wangbo96.liquidplayer.design.components.LocalLiquidModalHostState
+import com.github.wangbo96.liquidplayer.design.components.lazyListDragSelect
+import com.github.wangbo96.liquidplayer.design.components.liquidPressHighlight
 import com.github.wangbo96.liquidplayer.design.components.rememberLiquidModalHostState
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
 import com.github.wangbo96.liquidplayer.design.glass.LiquidBackdropContainer
@@ -122,6 +131,7 @@ enum class VaultScreenMode {
     SetupPin,
     VerifyPin,
     ChangePin,
+    RemovePin,
     Unlocked,
 }
 
@@ -131,10 +141,13 @@ enum class VaultScreenMode {
 @Immutable
 data class PrivateVaultUiState(
     val mode: VaultScreenMode = VaultScreenMode.VerifyPin,
+    val hasVaultPin: Boolean = false,
     val biometricAvailable: Boolean = false,
     val biometricEnabled: Boolean = true,
-    /** 是否展示根目录顶部“安全存储提醒”卡片，用户点击关闭后不再提醒 */
+    /** 是否展示根目录顶部“存储说明/提醒”卡片，用户点击关闭后不再提醒 */
     val showStorageNotice: Boolean = true,
+    /** 当前新建隐藏视频是否存放在公共外部存储 `.LiquidPlayer/.privateFolder/`（卸载不丢失） */
+    val isUsingExternalPrivateFolder: Boolean = true,
     val errorMessage: String? = null,
     val isBusy: Boolean = false,
     val busyMessage: String? = null,
@@ -162,11 +175,14 @@ data class PrivateVaultCallbacks(
     val onSubmitSetupPin: (pin: String) -> Unit = {},
     val onSubmitVerifyPin: (pin: String) -> Unit = {},
     val onSubmitChangePin: (oldPin: String, newPin: String) -> Unit = { _, _ -> },
+    val onSubmitRemovePin: (pin: String) -> Unit = {},
     val onRequestBiometricUnlock: () -> Unit = {},
     val onRequestChangePinMode: () -> Unit = {},
     val onDismissStorageNotice: () -> Unit = {},
+    val onRequestAllFilesAccess: () -> Unit = {},
     val onAddVideosToVault: () -> Unit = {},
     val onPlayVaultVideo: (video: VaultVideoUi, queue: List<VaultVideoUi>) -> Unit = { _, _ -> },
+    val onEditVideoCover: (VaultVideoUi) -> Unit = {},
     val onExportSelectedToGallery: (List<VaultVideoUi>) -> Unit = {},
     val onDeleteSelectedVideos: (List<VaultVideoUi>) -> Unit = {},
     val onOpenFolder: (VaultFolderUi) -> Unit = {},
@@ -194,7 +210,6 @@ fun PrivateVaultScreen(
     state: PrivateVaultUiState,
     callbacks: PrivateVaultCallbacks,
     modifier: Modifier = Modifier,
-    customWallpaperPath: String? = null,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)? = null,
 ) {
     val modalHostState = rememberLiquidModalHostState()
@@ -203,7 +218,6 @@ fun PrivateVaultScreen(
     ) {
         LiquidBackdropContainer(
             modifier = modifier.fillMaxSize(),
-            customWallpaperPath = customWallpaperPath,
             overlay = {
                 LiquidModalHost(
                     hostState = modalHostState,
@@ -262,6 +276,8 @@ private fun VaultPinAuthContent(
             else -> liquidText("再次确认新 PIN 码", "Confirm New PIN")
         }
 
+        VaultScreenMode.RemovePin -> liquidText("验证当前 PIN 码", "Enter Current PIN")
+
         VaultScreenMode.Unlocked -> ""
     }
 
@@ -277,6 +293,10 @@ private fun VaultPinAuthContent(
         VaultScreenMode.ChangePin -> liquidText(
             "密码为 4 位数字，输满自动校验",
             "PIN must be 4 digits",
+        )
+        VaultScreenMode.RemovePin -> liquidText(
+            "验证通过后将清除密码，后续可直接进入保险箱",
+            "After verification, vault can be opened without a PIN",
         )
         VaultScreenMode.Unlocked -> ""
     }
@@ -343,6 +363,11 @@ private fun VaultPinAuthContent(
                         }
                     }
                 }
+            }
+
+            VaultScreenMode.RemovePin -> {
+                autoSubmitting = true
+                latestCallbacks.onSubmitRemovePin(candidatePin)
             }
 
             VaultScreenMode.Unlocked -> Unit
@@ -575,17 +600,30 @@ private fun UnlockedVaultLibraryContent(
     val colors = LiquidPlayerTheme.colors
     val modalHost = LocalLiquidModalHostState.current
     val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
     val isChinese = liquidText("zh", "en") == "zh"
 
     val selectedIds = remember { mutableStateListOf<String>() }
     var selectionMode by remember { mutableStateOf(false) }
 
     val inSubFolder = state.currentFolderId != null
+    val selectedIdSet = selectedIds.toSet()
+    val selectedVideos = if (selectionMode && selectedIdSet.isNotEmpty()) {
+        state.videos.filter { it.id in selectedIdSet }
+    } else {
+        emptyList()
+    }
+
+    fun exitSelectionMode() {
+        selectionMode = false
+        selectedIds.clear()
+    }
 
     // 切换目录时自动退出多选，避免跨目录残留选中项
     LaunchedEffect(state.currentFolderId) {
-        selectionMode = false
-        selectedIds.clear()
+        exitSelectionMode()
     }
 
     // 当前目录视频列表变更时（如被移走或删除），剔除已不存在的选中 ID
@@ -601,8 +639,7 @@ private fun UnlockedVaultLibraryContent(
 
     // 系统物理返回键分层处理：优先退出多选，其次返回上级文件夹
     BackHandler(enabled = selectionMode) {
-        selectionMode = false
-        selectedIds.clear()
+        exitSelectionMode()
     }
     BackHandler(enabled = !selectionMode && inSubFolder) {
         callbacks.onNavigateFolderUp()
@@ -624,6 +661,11 @@ private fun UnlockedVaultLibraryContent(
         } else {
             selectedIds.add(videoId)
         }
+    }
+
+    fun replaceSelection(newIds: Set<String>) {
+        selectedIds.clear()
+        selectedIds.addAll(newIds)
     }
 
     fun promptCreateFolder() {
@@ -783,7 +825,7 @@ private fun UnlockedVaultLibraryContent(
 
         val contentSummary = buildString {
             if (folder.totalVideoCount > 0) {
-                append("${folder.totalVideoCount} 个加密视频")
+                append("${folder.totalVideoCount} 个私密视频")
             }
             if (folder.directSubFolderCount > 0) {
                 if (isNotEmpty()) append("、")
@@ -812,7 +854,7 @@ private fun UnlockedVaultLibraryContent(
                 icon = Icons.Rounded.DeleteOutline,
                 label = liquidText("连同内部视频彻底删除", "Delete Folder & All Videos"),
                 subtitle = liquidText(
-                    "将永久物理擦除该目录及子目录内的全部加密视频，无法恢复",
+                    "将永久删除该目录及子目录内的全部私密视频，无法恢复",
                     "Permanently erase all encrypted videos inside",
                 ),
                 danger = true,
@@ -821,7 +863,7 @@ private fun UnlockedVaultLibraryContent(
                     coroutineScope.launch {
                         val confirm = modalHost.showAlert(
                             title = "确认彻底删除全部内容",
-                            message = "即将永久删除文件夹「${folder.name}」及其中的 ${folder.totalVideoCount} 个加密视频，删除后无法恢复。",
+                            message = "即将永久删除文件夹「${folder.name}」及其中的 ${folder.totalVideoCount} 个私密视频，删除后无法恢复。",
                             confirmLabel = "彻底删除",
                             dismissLabel = "取消",
                         )
@@ -831,6 +873,36 @@ private fun UnlockedVaultLibraryContent(
                     }
                 },
             )
+        }
+    }
+
+    fun triggerAddVideos() {
+        if (!state.isUsingExternalPrivateFolder) {
+            val title = if (isChinese) "需要所有文件访问权限" else "All Files Access Recommended"
+            val message = if (isChinese) {
+                "授予后，视频将直接移至 .LiquidPlayer/.privateFolder/ 隐藏目录，卸载应用不会丢失。暂不授权则会拷贝到应用目录（卸载会丢失）。"
+            } else {
+                "Grant All Files Access to move videos into .LiquidPlayer/.privateFolder/ so they survive uninstall. Otherwise they are copied into app storage."
+            }
+            val confirmLabel = if (isChinese) "去授权" else "Grant"
+            val neutralLabel = if (isChinese) "暂不授权，继续导入" else "Continue"
+            val dismissLabel = if (isChinese) "取消" else "Cancel"
+            coroutineScope.launch {
+                val choice = modalHost.showAlert(
+                    title = title,
+                    message = message,
+                    confirmLabel = confirmLabel,
+                    neutralLabel = neutralLabel,
+                    dismissLabel = dismissLabel,
+                )
+                when (choice) {
+                    LiquidAlertResult.Confirmed -> callbacks.onRequestAllFilesAccess()
+                    LiquidAlertResult.Neutral -> callbacks.onAddVideosToVault()
+                    else -> Unit
+                }
+            }
+        } else {
+            callbacks.onAddVideosToVault()
         }
     }
 
@@ -879,8 +951,8 @@ private fun UnlockedVaultLibraryContent(
                 VaultSheetActionRow(
                     icon = Icons.Rounded.Download,
                     label = liquidText(
-                        "解密导回相册 (${folder.totalVideoCount})",
-                        "Export to Gallery (${folder.totalVideoCount})",
+                        "移出私密文件夹 (${folder.totalVideoCount})",
+                        "Move Out (${folder.totalVideoCount})",
                     ),
                     onClick = {
                         dismiss()
@@ -923,8 +995,16 @@ private fun UnlockedVaultLibraryContent(
                 },
             )
             VaultSheetActionRow(
+                icon = Icons.Rounded.CameraAlt,
+                label = liquidText("调整封面", "Adjust Cover"),
+                onClick = {
+                    dismiss()
+                    callbacks.onEditVideoCover(video)
+                },
+            )
+            VaultSheetActionRow(
                 icon = Icons.Rounded.Download,
-                label = liquidText("解密导回相册", "Export to Gallery"),
+                label = liquidText("移出私密文件夹", "Move Out"),
                 onClick = {
                     dismiss()
                     callbacks.onExportSelectedToGallery(listOf(video))
@@ -954,7 +1034,11 @@ private fun UnlockedVaultLibraryContent(
     }
 
     val topSubtitle = when {
-        selectionMode -> null
+        selectionMode -> if (selectedIds.isEmpty()) {
+            liquidText("沿左侧复选框滑动或长按拖动可连选", "Slide checkboxes or hold & drag to multi-select")
+        } else {
+            null
+        }
         inSubFolder -> {
             val folderCount = state.folders.size
             val videoCount = state.videos.size
@@ -964,7 +1048,7 @@ private fun UnlockedVaultLibraryContent(
                     "$folderCount folders · $videoCount videos",
                 )
                 folderCount > 0 -> liquidText("$folderCount 个子文件夹", "$folderCount folders")
-                videoCount > 0 -> liquidText("$videoCount 个加密视频", "$videoCount videos")
+                videoCount > 0 -> liquidText("$videoCount 个私密视频", "$videoCount videos")
                 else -> liquidText("空文件夹 · 防截屏已开启", "Empty folder · FLAG_SECURE")
             }
         }
@@ -976,7 +1060,7 @@ private fun UnlockedVaultLibraryContent(
                 )
             } else {
                 liquidText(
-                    "${state.totalVaultVideoCount} 个加密视频 · 防截屏已开启",
+                    "${state.totalVaultVideoCount} 个私密视频 · 防截屏已开启",
                     "${state.totalVaultVideoCount} encrypted · FLAG_SECURE",
                 )
             }
@@ -984,18 +1068,35 @@ private fun UnlockedVaultLibraryContent(
         else -> null
     }
 
+    val vaultListState = rememberLazyListState()
+    val vaultVideoKeys = remember(state.videos) { state.videos.map { it.id } }
+    val bottomListPad = if (selectionMode) navBarBottomDp + 104.dp else navBarBottomDp + 36.dp
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            state = vaultListState,
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = 104.dp,
-                bottom = if (selectionMode) 120.dp else 36.dp,
+                bottom = bottomListPad,
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (listBackdrop != null) Modifier.layerBackdrop(listBackdrop) else Modifier),
+                .then(if (listBackdrop != null) Modifier.layerBackdrop(listBackdrop) else Modifier)
+                .lazyListDragSelect(
+                    listState = vaultListState,
+                    orderedKeys = vaultVideoKeys,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedIdSet,
+                    onEnterSelectionMode = {
+                        if (!selectionMode) selectionMode = true
+                    },
+                    onSelectionChange = ::replaceSelection,
+                    topAutoScrollThreshold = 140.dp,
+                    bottomAutoScrollThreshold = bottomListPad + 36.dp,
+                ),
         ) {
             // 根目录展示醒目防卸载丢失警告提示条（用户点击右上角关闭后不再提醒）
             if (!inSubFolder && state.showStorageNotice) {
@@ -1025,7 +1126,11 @@ private fun UnlockedVaultLibraryContent(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = liquidText("安全存储提醒（防卸载丢失）", "Important: App Sandbox Storage"),
+                                    text = if (state.isUsingExternalPrivateFolder) {
+                                        liquidText("私密文件夹存储说明", "Private Folder Storage")
+                                    } else {
+                                        liquidText("安全存储提醒（当前为应用目录回退）", "Important: App Storage Fallback")
+                                    },
                                     color = colors.textPrimary,
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1034,10 +1139,17 @@ private fun UnlockedVaultLibraryContent(
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = liquidText(
-                                        "私密视频已采用 AES-CTR 流式加密保存在本应用私有沙盒中，卸载 Liquid Player 或清除应用数据会同步销毁文件。卸载前请先多选并点击「导回相册」批量解密备份。",
-                                        "Encrypted videos live inside the app sandbox and will be deleted if you uninstall Liquid Player. Use Export to Gallery before uninstalling.",
-                                    ),
+                                    text = if (state.isUsingExternalPrivateFolder) {
+                                        liquidText(
+                                            "隐藏视频直接移动至 .LiquidPlayer/.privateFolder/（无后缀时间戳命名，不加密；旧版密文仍兼容播放），卸载应用不会丢失。移出时将统一移至 Movies/LiquidPlayer/。",
+                                            "Videos are moved to .LiquidPlayer/.privateFolder/ as extensionless timestamps (unencrypted; legacy encrypted files remain readable) and survive uninstall. Moving out restores them to Movies/LiquidPlayer/.",
+                                        )
+                                    } else {
+                                        liquidText(
+                                            "未授予“所有文件访问权限”，当前视频暂存于应用目录（不加密），卸载应用会同步删除。授权后将直接瞬移至 .LiquidPlayer/.privateFolder/ 且卸载不丢失。",
+                                            "Without All Files Access, videos are copied into app storage (unencrypted) and will be deleted on uninstall. Grant access to store them in .LiquidPlayer/.privateFolder/.",
+                                        )
+                                    },
                                     color = colors.textSecondary,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp,
@@ -1114,7 +1226,7 @@ private fun UnlockedVaultLibraryContent(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = state.busyMessage ?: liquidText("正在加密/解密处理中…", "Processing…"),
+                                text = state.busyMessage ?: liquidText("正在处理中…", "Processing…"),
                                 color = colors.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1169,10 +1281,10 @@ private fun UnlockedVaultLibraryContent(
                                 text = if (inSubFolder) {
                                     liquidText("导入到此文件夹", "Add Videos")
                                 } else {
-                                    liquidText("加密导入视频", "Add Videos")
+                                    liquidText("导入私密视频", "Add Videos")
                                 },
                                 icon = Icons.Rounded.Add,
-                                onClick = callbacks.onAddVideosToVault,
+                                onClick = ::triggerAddVideos,
                                 emphasized = true,
                             )
                             LiquidCapsuleButton(
@@ -1210,7 +1322,7 @@ private fun UnlockedVaultLibraryContent(
                 }
 
                 items(items = state.videos, key = { it.id }) { video ->
-                    val isSelected = video.id in selectedIds
+                    val isSelected = video.id in selectedIdSet
                     LightweightGlassCard(
                         shape = ContinuousRoundedCornerShape(18.dp),
                         selected = isSelected,
@@ -1221,12 +1333,6 @@ private fun UnlockedVaultLibraryContent(
                             } else {
                                 callbacks.onPlayVaultVideo(video, state.videos)
                             }
-                        },
-                        onLongClick = {
-                            if (!selectionMode) {
-                                selectionMode = true
-                            }
-                            toggleSelect(video.id)
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1242,7 +1348,7 @@ private fun UnlockedVaultLibraryContent(
                                 Spacer(modifier = Modifier.width(6.dp))
                             }
                             VideoThumbnailBox(
-                                uri = video.thumbnailPath,
+                                uri = video.thumbnailUri ?: video.thumbnailPath,
                                 durationMs = video.durationMs,
                                 progressFraction = 0f,
                                 thumbnailContent = thumbnailContent,
@@ -1297,17 +1403,14 @@ private fun UnlockedVaultLibraryContent(
         // 顶部悬浮液态顶栏
         LiquidTopBar(
             title = when {
-                selectionMode -> liquidText("已选择 ${selectedIds.size} 项", "${selectedIds.size} Selected")
+                selectionMode -> liquidText("已选择 ${selectedVideos.size} 项", "${selectedVideos.size} Selected")
                 inSubFolder -> state.currentFolderName ?: liquidText("文件夹", "Folder")
                 else -> liquidText("私密保险箱", "Private Vault")
             },
             subtitle = topSubtitle,
             onBackClick = {
                 when {
-                    selectionMode -> {
-                        selectionMode = false
-                        selectedIds.clear()
-                    }
+                    selectionMode -> exitSelectionMode()
                     inSubFolder -> callbacks.onNavigateFolderUp()
                     else -> callbacks.onBackClick()
                 }
@@ -1343,7 +1446,7 @@ private fun UnlockedVaultLibraryContent(
                     LiquidIconButton(
                         icon = Icons.Rounded.Add,
                         contentDescription = liquidText("导入私密视频", "Add Videos"),
-                        onClick = callbacks.onAddVideosToVault,
+                        onClick = ::triggerAddVideos,
                         size = 38.dp,
                         touchMinSize = 40.dp,
                         iconSize = 20.dp,
@@ -1363,7 +1466,11 @@ private fun UnlockedVaultLibraryContent(
                     if (!inSubFolder) {
                         LiquidIconButton(
                             icon = Icons.Rounded.Key,
-                            contentDescription = liquidText("修改 PIN 密码", "Change PIN"),
+                            contentDescription = if (state.hasVaultPin) {
+                                liquidText("修改 PIN 密码", "Change PIN")
+                            } else {
+                                liquidText("设置 PIN 密码", "Set PIN")
+                            },
                             onClick = callbacks.onRequestChangePinMode,
                             size = 38.dp,
                             touchMinSize = 40.dp,
@@ -1377,69 +1484,84 @@ private fun UnlockedVaultLibraryContent(
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
-        // 底部悬浮多选批量操作胶囊（移动到文件夹 / 一键解密导回相册 / 彻底删除）
+        // 底部悬浮多选批量操作胶囊（移动 / 移出 / 删除，样式与主界面多选面板保持一致）
         AnimatedVisibility(
-            visible = selectionMode && selectedIds.isNotEmpty(),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            visible = selectionMode && selectedVideos.isNotEmpty(),
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            val selectedItems = state.videos.filter { it.id in selectedIds }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .liquidGlass(
-                        shape = ContinuousRoundedCornerShape(24.dp),
-                        backdrop = chromeBackdrop,
-                        spec = LiquidGlassSpecs.ClearLiquidBar,
-                    )
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LiquidCapsuleButton(
-                    text = liquidText("移动", "Move"),
-                    icon = Icons.AutoMirrored.Rounded.DriveFileMove,
-                    onClick = { openMoveVideosSheet(selectedItems) },
-                    backdrop = chromeBackdrop,
-                )
-                LiquidCapsuleButton(
-                    text = liquidText("导回相册 (${selectedItems.size})", "Export (${selectedItems.size})"),
-                    icon = Icons.Rounded.Download,
-                    onClick = {
-                        callbacks.onExportSelectedToGallery(selectedItems)
-                        selectionMode = false
-                        selectedIds.clear()
-                    },
-                    emphasized = true,
-                    backdrop = chromeBackdrop,
-                    modifier = Modifier.weight(1f),
-                )
-                LiquidCapsuleButton(
-                    text = liquidText("删除", "Delete"),
-                    icon = Icons.Rounded.DeleteOutline,
-                    onClick = {
-                        coroutineScope.launch {
-                            val res = modalHost.showAlert(
-                                title = "确认彻底删除",
-                                message = "将永久物理擦除选中的 ${selectedItems.size} 个加密视频，无法恢复。",
-                                confirmLabel = "彻底删除",
-                                dismissLabel = "取消",
-                            )
-                            if (res == LiquidAlertResult.Confirmed) {
-                                callbacks.onDeleteSelectedVideos(selectedItems)
-                                selectionMode = false
-                                selectedIds.clear()
-                            }
+            VaultSelectionActionBar(
+                backdrop = chromeBackdrop,
+                onMoveToFolder = {
+                    val targets = selectedVideos
+                    if (targets.isNotEmpty()) {
+                        openMoveVideosSheet(targets)
+                    }
+                },
+                onExportToGallery = {
+                    val targets = selectedVideos
+                    if (targets.isNotEmpty()) {
+                        callbacks.onExportSelectedToGallery(targets)
+                        exitSelectionMode()
+                    }
+                },
+                onDelete = {
+                    val targets = selectedVideos
+                    if (targets.isEmpty()) return@VaultSelectionActionBar
+                    coroutineScope.launch {
+                        val res = modalHost.showAlert(
+                            title = "确认彻底删除",
+                            message = "将永久删除选中的 ${targets.size} 个私密视频，无法恢复。",
+                            confirmLabel = "彻底删除",
+                            dismissLabel = "取消",
+                        )
+                        if (res == LiquidAlertResult.Confirmed) {
+                            callbacks.onDeleteSelectedVideos(targets)
+                            exitSelectionMode()
                         }
-                    },
-                    backdrop = chromeBackdrop,
-                )
-            }
+                    }
+                },
+            )
         }
+    }
+}
+
+@Composable
+private fun VaultSelectionActionBar(
+    backdrop: Backdrop,
+    onMoveToFolder: () -> Unit,
+    onExportToGallery: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LiquidPlayerTheme.colors
+    LiquidSelectionActionBar(
+        backdrop = backdrop,
+        modifier = modifier,
+    ) {
+        SelectionActionBarItem(
+            icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+            label = liquidText("移动", "Move"),
+            onClick = onMoveToFolder,
+            modifier = Modifier.weight(1f),
+        )
+        SelectionActionBarItem(
+            icon = Icons.Rounded.Download,
+            label = liquidText("移出", "Move Out"),
+            onClick = onExportToGallery,
+            modifier = Modifier.weight(1f),
+        )
+        SelectionActionBarItem(
+            icon = Icons.Rounded.DeleteOutline,
+            label = liquidText("删除", "Delete"),
+            tint = colors.error,
+            onClick = onDelete,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -1568,11 +1690,18 @@ private fun VaultSheetActionRow(
 ) {
     val colors = LiquidPlayerTheme.colors
     val tint = if (danger) colors.error else colors.textPrimary
+    val rowShape = ContinuousRoundedCornerShape(14.dp)
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(ContinuousRoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clip(rowShape)
+            .liquidPressHighlight(interactionSource, rowShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1613,11 +1742,19 @@ private fun VaultFolderDestinationRow(
 ) {
     val colors = LiquidPlayerTheme.colors
     val indentDp = (10 + depth.coerceIn(0, 5) * 16).dp
+    val rowShape = ContinuousRoundedCornerShape(14.dp)
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(ContinuousRoundedCornerShape(14.dp))
-            .clickable(enabled = !isCurrentLocation, onClick = onClick)
+            .clip(rowShape)
+            .liquidPressHighlight(interactionSource, rowShape)
+            .clickable(
+                enabled = !isCurrentLocation,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(start = indentDp, end = 10.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

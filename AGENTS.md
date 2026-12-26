@@ -36,3 +36,4 @@ $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 4. 严禁读取或扫描 `.ignore` / `.ignores` 目录；严禁将 `base.apk`、`local.properties` 或签名密钥纳入 Git 跟踪。
 5. 私密保险箱页面必须强制开启 `WindowManager.LayoutParams.FLAG_SECURE`，PIN 码严禁明文保存，加密视频流式解密播放绝不落地临时明文文件。
 6. 严禁引入独立音乐播放器、VIP 付费墙、广告 SDK、Firebase 统计、Google Chromecast 或在线字幕爬虫。
+7. 每次有功能修改、新增或删除时，必须自动同步更新 `README.md`，保持文档与当前实际功能一致。

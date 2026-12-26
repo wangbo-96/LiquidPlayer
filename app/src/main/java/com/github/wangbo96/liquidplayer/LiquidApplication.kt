@@ -6,6 +6,7 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.video.VideoFrameDecoder
+import com.github.wangbo96.liquidplayer.data.media.SmartVideoThumbnailFetcher
 
 /**
  * Liquid Player 应用入口。
@@ -25,6 +26,8 @@ class LiquidApplication : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return ImageLoader.Builder(context)
             .components {
+                // 优先使用智能预览抽帧器（避开第 0 帧暗帧 + FFmpeg 兜底解析 .avi 等冷门格式）
+                add(SmartVideoThumbnailFetcher.Factory(this@LiquidApplication))
                 add(VideoFrameDecoder.Factory())
             }
             .build()

@@ -42,10 +42,7 @@
 
     <!-- View Modes -->
     <string name="view_mode_list">List</string>
-    <string name="view_mode_list_full_name">List (Full Name)</string>
     <string name="view_mode_grid">Grid</string>
-    <string name="folder_mode_flat">Flat Folders</string>
-    <string name="folder_mode_tree">Directory Tree</string>
 
     <!-- Sort Fields & Order -->
     <string name="sort_by_name">Name</string>
@@ -113,8 +110,6 @@
     <string name="player_sleep_off">Off</string>
     <string name="player_sleep_end_of_video">Stop after current video</string>
     <string name="player_sleep_minutes_format">%1$d min</string>
-    <string name="player_screenshot">Screenshot</string>
-    <string name="player_screenshot_saved">Screenshot saved to Pictures/LiquidPlayer</string>
     <string name="player_audio_tracks">Audio Tracks</string>
     <string name="player_subtitles">Subtitles</string>
     <string name="player_audio_fx">Audio Effects</string>
@@ -162,12 +157,11 @@
     <string name="vault_biometric_title">Unlock Private Vault</string>
     <string name="vault_biometric_subtitle">Verify with fingerprint or face</string>
     <string name="vault_biometric_fallback">Use PIN</string>
-    <string name="vault_uninstall_warning">Encrypted videos are stored inside app private storage. Uninstalling Liquid Player will erase them permanently. Export them back to your gallery before uninstalling.</string>
-    <string name="vault_export_to_gallery">Export to Gallery</string>
+    <string name="vault_uninstall_warning">Videos are moved to .LiquidPlayer/.privateFolder/ as extensionless timestamp files (unencrypted; legacy encrypted files remain playable). Moving out restores them to Movies/LiquidPlayer/.</string>
+    <string name="vault_export_to_gallery">Move Out of Private Folder</string>
     <string name="vault_delete_permanently">Delete Permanently</string>
     <string name="vault_empty_title">Vault is Empty</string>
-    <string name="vault_empty_subtitle">Move videos from the library to encrypt and hide them here.</string>
-    <string name="vault_hidden_entry_hint">Long-press the top \"Videos\" title to open the hidden Private Vault.</string>
+    <string name="vault_empty_subtitle">Move videos from the library to hide them here.</string>
 
     <!-- DLNA Wireless Cast -->
     <string name="dlna_title">DLNA Wireless Cast</string>
@@ -189,8 +183,6 @@
     <string name="settings_glass_full">Full Refraction</string>
     <string name="settings_glass_lightweight">Lightweight</string>
     <string name="settings_glass_off">Off</string>
-    <string name="settings_custom_wallpaper">Custom Wallpaper</string>
-    <string name="settings_clear_wallpaper">Reset Default Wallpaper</string>
 
     <string name="settings_section_playback">Playback</string>
     <string name="settings_default_decoder">Default Decoder</string>
@@ -207,14 +199,10 @@
     <string name="settings_topbar_clock">Show Clock in Player</string>
     <string name="settings_topbar_battery">Show Battery in Player</string>
     <string name="settings_topbar_remaining">Show Remaining Time</string>
-    <string name="settings_screenshot_naming">Screenshot Naming</string>
-    <string name="settings_screenshot_name_time">System Timestamp</string>
-    <string name="settings_screenshot_name_video">Video Name + Timestamp</string>
-    <string name="settings_screenshot_format">Screenshot Format</string>
 
     <string name="settings_section_gestures">Gestures</string>
-    <string name="settings_gesture_brightness">Left Swipe Brightness</string>
-    <string name="settings_gesture_volume">Right Swipe Volume</string>
+    <string name="settings_gesture_left_vertical">Left Vertical Swipe</string>
+    <string name="settings_gesture_right_vertical">Right Vertical Swipe</string>
     <string name="settings_gesture_seek">Horizontal Swipe Seek</string>
     <string name="settings_gesture_double_tap_play">Double-Tap Play / Pause</string>
     <string name="settings_gesture_double_tap_seek">Edge Double-Tap Seek</string>
@@ -227,8 +215,6 @@
     <string name="settings_show_hidden_files">Scan Hidden &amp; .nomedia Folders</string>
 
     <string name="settings_section_vault">Private Vault</string>
-    <string name="settings_hide_vault_entry">Hide Home Vault Icon</string>
-    <string name="settings_hide_vault_entry_desc">When hidden, long-press the \"Videos\" header to unlock the vault.</string>
 
     <string name="settings_section_about">About</string>
     <string name="settings_version">Version</string>
