@@ -292,6 +292,22 @@ interface VaultVideoDao {
     @Query(
         """
         UPDATE VaultVideo
+        SET zoomScale = :zoomScale,
+            zoomOffsetX = :zoomOffsetX,
+            zoomOffsetY = :zoomOffsetY
+        WHERE vaultId = :vaultId
+        """
+    )
+    suspend fun updateZoomTransform(
+        vaultId: String,
+        zoomScale: Float,
+        zoomOffsetX: Float,
+        zoomOffsetY: Float
+    )
+
+    @Query(
+        """
+        UPDATE VaultVideo
         SET thumbnailFileName = :thumbnailFileName,
             durationMs = CASE WHEN durationMs <= 0 AND :durationMs > 0 THEN :durationMs ELSE durationMs END,
             width = CASE WHEN width <= 0 AND :width > 0 THEN :width ELSE width END,

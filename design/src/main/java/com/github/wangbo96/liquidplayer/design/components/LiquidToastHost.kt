@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -61,20 +62,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousCapsuleShape
-import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
+import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
 import com.github.wangbo96.liquidplayer.design.glass.evaluateCubicBezierY
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
 import com.github.wangbo96.liquidplayer.design.glass.readAnimatorDurationScale
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalContentBackdrop
-import com.github.wangbo96.liquidplayer.design.theme.LocalIsNight
+import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidAccessibility
 import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidPalette
 import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.math.PI
@@ -82,18 +84,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/**
- * 悬浮液态玻璃 Toast 展示时长。
- */
 enum class LiquidToastDuration {
     Short,
     Long,
     Indefinite,
 }
 
-/**
- * 液态玻璃悬浮 Toast 消息模型。
- */
 @Immutable
 data class LiquidToastMessage(
     val id: Long,
@@ -103,9 +99,6 @@ data class LiquidToastMessage(
     val onAction: (() -> Unit)? = null,
 )
 
-/**
- * 全局液态玻璃 Toast 队列与生命周期状态管理。
- */
 @Stable
 class LiquidToastHostState {
     private val idGenerator = AtomicLong(1L)
@@ -115,9 +108,6 @@ class LiquidToastHostState {
     var currentToast: LiquidToastMessage? by mutableStateOf(null)
         private set
 
-    /**
-     * 非阻塞展示一条液态玻璃悬浮 Toast（立即覆盖旧提示）。
-     */
     fun enqueue(
         message: String,
         duration: LiquidToastDuration = LiquidToastDuration.Short,
@@ -140,9 +130,6 @@ class LiquidToastHostState {
         return id
     }
 
-    /**
-     * 排队挂起式展示一条液态玻璃悬浮 Toast，超时或关闭后恢复协程。
-     */
     suspend fun showToast(
         message: String,
         duration: LiquidToastDuration = LiquidToastDuration.Short,
@@ -175,9 +162,6 @@ class LiquidToastHostState {
         }
     }
 
-    /**
-     * 关闭当前 Toast（传入 [toastId] 时仅在匹配时关闭，防止旧定时器误关新消息）。
-     */
     fun dismiss(toastId: Long? = null) {
         if (toastId != null && currentToast?.id != toastId) return
         val cont = activeContinuation
@@ -195,13 +179,10 @@ val LocalLiquidToastHostState: ProvidableCompositionLocal<LiquidToastHostState> 
 @Composable
 fun rememberLiquidToastHostState(): LiquidToastHostState = remember { LiquidToastHostState() }
 
-/**
- * Toast 左侧发光玻璃珠状态指示点。
- */
 @Composable
 fun LiquidLuminousDot(
     color: Color = LiquidPlayerTheme.colors.toastDot,
-    size: Dp = 10.5.dp,
+    size: Dp = 10.dp,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier.size(size)) {
@@ -238,7 +219,7 @@ fun LiquidLuminousDot(
 }
 
 /**
- * 全局液态玻璃悬浮 Toast 宿主（Layer 3），带小液珠横向舒展入场动效与高可读零模糊底衬。
+ * 全局液态玻璃悬浮 Toast 宿主（Layer 3，采用 `RegularThick` 柔散射低底衬与光学显影消融）。
  */
 @Composable
 fun LiquidToastHost(
@@ -250,26 +231,21 @@ fun LiquidToastHost(
     val toast = hostState.currentToast ?: return
     val context = LocalContext.current
     val colors = LiquidPlayerTheme.colors
-    val isNight = LocalIsNight.current
+    val a11y = LocalLiquidAccessibility.current
     val toastPalette = LocalLiquidPalette.current
-    val toastSpec = remember(isNight) {
-        LiquidGlassSpecs.Toast.copy(
-            surfaceAlphaScale = if (isNight) 0.62f else 0.58f,
-            backingAlpha = if (isNight) 0.80f else 0.76f,
-        )
-    }
 
     val morphProgress = remember(toast.id) { Animatable(0f) }
     val exitAlpha = remember(toast.id) { Animatable(1f) }
+    var isClosing by remember(toast.id) { mutableStateOf(false) }
 
-    LaunchedEffect(toast.id) {
+    LaunchedEffect(toast.id, a11y.reduceMotion) {
         val animScale = readAnimatorDurationScale(context)
-        if (animScale <= 0f) {
+        if (animScale <= 0f || a11y.reduceMotion) {
             morphProgress.snapTo(1f)
         } else {
             morphProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 480, easing = LinearEasing),
+                animationSpec = tween(durationMillis = 440, easing = LinearEasing),
             )
         }
 
@@ -279,20 +255,40 @@ fun LiquidToastHost(
             LiquidToastDuration.Indefinite -> Long.MAX_VALUE
         }
         if (holdMs != Long.MAX_VALUE) {
-            delay(holdMs)
-            if (animScale > 0f) {
-                exitAlpha.animateTo(targetValue = 0f, animationSpec = tween(durationMillis = 180))
+            withTimeoutOrNull(holdMs) {
+                snapshotFlow { isClosing }.first { it }
             }
-            hostState.dismiss(toast.id)
+        } else {
+            snapshotFlow { isClosing }.first { it }
         }
+
+        isClosing = true
+        if (animScale > 0f && !a11y.reduceMotion) {
+            // 第一步：先收拢回水珠形态，保持玻璃可见
+            morphProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 300, easing = LinearEasing),
+            )
+        }
+        if (animScale > 0f) {
+            // 第二步：水珠形态光学消融消失
+            exitAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 140),
+            )
+        }
+        hostState.dismiss(toast.id)
     }
 
     val rawT = morphProgress.value
-    val spreadEase = evaluateCubicBezierY(rawT, 0.34f, 0.04f, 0.18f, 1.0f)
-    val stretchWave = sin(rawT * PI).toFloat() * (1f - rawT * 0.35f)
+    val spreadEase = if (a11y.reduceMotion) 1f else evaluateCubicBezierY(rawT, 0.34f, 0.04f, 0.18f, 1.0f)
+    val stretchWave = if (a11y.reduceMotion) 0f else sin(rawT * PI).toFloat() * (1f - rawT * 0.35f)
     val inv = 1f - rawT
-    val riseEase = 1f - inv * inv * inv
-    val textReveal = ((rawT - 0.34f) / 0.48f).coerceIn(0f, 1f)
+    val riseEase = if (a11y.reduceMotion) 1f else 1f - inv * inv * inv
+    val textReveal = if (a11y.reduceMotion) 1f else ((rawT - 0.30f) / 0.50f).coerceIn(0f, 1f)
+    // 退场收起阶段保持玻璃可见，收拢完成后再随 exitAlpha 消融
+    val revealBeforeExit = if (isClosing) 1f else riseEase
+    val opticalReveal = (revealBeforeExit * exitAlpha.value).coerceIn(0f, 1f)
 
     Box(
         modifier = modifier
@@ -311,7 +307,6 @@ fun LiquidToastHost(
                 .widthIn(max = 360.dp)
                 .graphicsLayer {
                     translationY = 10.dp.toPx() * (1f - riseEase)
-                    alpha = exitAlpha.value
                 },
             content = {
                 Row(
@@ -322,8 +317,8 @@ fun LiquidToastHost(
                             val fullH = size.height.coerceAtLeast(1f)
                             val beadW = min(fullW, fullH * 1.08f)
                             val curW = (beadW + (fullW - beadW) * spreadEase).coerceIn(1f, fullW)
-                            val squeeze = 1.8.dp.toPx() * stretchWave * 2f
-                            val curH = (fullH - squeeze).coerceAtLeast(fullH * 0.84f)
+                            val squeeze = 1.6.dp.toPx() * stretchWave * 2f
+                            val curH = (fullH - squeeze).coerceAtLeast(fullH * 0.86f)
                             val left = (fullW - curW) * 0.5f
                             val top = (fullH - curH) * 0.5f
                             val corner = min(curW, curH) * 0.5f
@@ -349,14 +344,14 @@ fun LiquidToastHost(
                             bottom = 11.dp,
                         )
                         .graphicsLayer {
-                            alpha = textReveal
-                            scaleX = 0.90f + 0.10f * textReveal
-                            scaleY = 0.94f + 0.06f * textReveal
+                            alpha = textReveal * exitAlpha.value
+                            scaleX = 0.92f + 0.08f * textReveal
+                            scaleY = 0.95f + 0.05f * textReveal
                         },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    LiquidLuminousDot(color = colors.toastDot, size = 10.5.dp)
+                    LiquidLuminousDot(color = colors.toastDot, size = 10.dp)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = toast.message,
@@ -382,9 +377,11 @@ fun LiquidToastHost(
                                     interactionSource = actionInteraction,
                                     indication = null,
                                 ) {
-                                    val action = toast.onAction
-                                    hostState.dismiss(toast.id)
-                                    action?.invoke()
+                                    if (!isClosing) {
+                                        val action = toast.onAction
+                                        isClosing = true
+                                        action?.invoke()
+                                    }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center,
@@ -406,7 +403,8 @@ fun LiquidToastHost(
                         shape = ContinuousCapsuleShape,
                         backdrop = backdrop,
                         palette = toastPalette,
-                        spec = toastSpec,
+                        variant = LiquidGlassVariant.RegularThick,
+                        opticalReveal = opticalReveal,
                     )
                 )
             },
@@ -421,8 +419,8 @@ fun LiquidToastHost(
 
             val beadW = min(fullW.toFloat(), fullH * 1.08f)
             val curW = (beadW + (fullW - beadW) * spreadEase).roundToInt().coerceIn(1, fullW)
-            val squeezePx = (1.8.dp.toPx() * stretchWave * 2f).roundToInt()
-            val curH = (fullH - squeezePx).coerceAtLeast((fullH * 0.84f).roundToInt())
+            val squeezePx = (1.6.dp.toPx() * stretchWave * 2f).roundToInt()
+            val curH = (fullH - squeezePx).coerceAtLeast((fullH * 0.86f).roundToInt())
 
             val glassPlaceable = glassMeasurable.measure(Constraints.fixed(curW, curH))
 

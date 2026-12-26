@@ -29,8 +29,14 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
+import com.github.wangbo96.liquidplayer.design.glass.LiquidAccessibilitySpec
+import com.github.wangbo96.liquidplayer.design.glass.LiquidMotionSpecularController
+import com.github.wangbo96.liquidplayer.design.glass.readAnimatorDurationScale
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.emptyBackdrop
 
@@ -68,32 +74,30 @@ data class LiquidGlassPalette(
          */
         fun default(isNight: Boolean): LiquidGlassPalette {
             return if (isNight) {
-                // 暗夜高通透暗晶玻璃：极低雾感 + 细腻冷银高光 + 发丝级细边
                 LiquidGlassPalette(
-                    fillTop = argb(66, 46, 54, 68),
-                    fillMid = argb(34, 22, 27, 36),
-                    fillBottom = argb(58, 36, 43, 55),
-                    domeGlossTop = argb(40, 255, 255, 255),
-                    ambientSpot = argb(24, 241, 245, 249),
+                    fillTop = argb(56, 46, 54, 68),
+                    fillMid = argb(28, 20, 25, 34),
+                    fillBottom = argb(48, 34, 41, 54),
+                    domeGlossTop = argb(36, 255, 255, 255),
+                    ambientSpot = argb(22, 241, 245, 249),
                     causticMid = argb(20, 203, 213, 225),
                     causticBottom = argb(36, 255, 255, 255),
-                    rimTop = argb(92, 255, 255, 255),
+                    rimTop = argb(96, 255, 255, 255),
                     rimMid = argb(38, 203, 213, 225),
-                    rimBottom = argb(68, 241, 245, 249),
+                    rimBottom = argb(70, 241, 245, 249),
                 )
             } else {
-                // 浅色高通透冰晶玻璃：克制极细的半透明银白玻璃边，告别粗白框
                 LiquidGlassPalette(
-                    fillTop = argb(76, 255, 255, 255),
-                    fillMid = argb(34, 248, 250, 253),
-                    fillBottom = argb(64, 252, 254, 255),
-                    domeGlossTop = argb(64, 255, 255, 255),
-                    ambientSpot = argb(34, 255, 255, 255),
-                    causticMid = argb(20, 148, 163, 184),
-                    causticBottom = argb(44, 255, 255, 255),
-                    rimTop = argb(128, 255, 255, 255),
-                    rimMid = argb(56, 148, 163, 184),
-                    rimBottom = argb(98, 255, 255, 255),
+                    fillTop = argb(68, 255, 255, 255),
+                    fillMid = argb(28, 248, 250, 253),
+                    fillBottom = argb(56, 252, 254, 255),
+                    domeGlossTop = argb(56, 255, 255, 255),
+                    ambientSpot = argb(30, 255, 255, 255),
+                    causticMid = argb(18, 148, 163, 184),
+                    causticBottom = argb(42, 255, 255, 255),
+                    rimTop = argb(132, 255, 255, 255),
+                    rimMid = argb(52, 148, 163, 184),
+                    rimBottom = argb(96, 255, 255, 255),
                 )
             }
         }
@@ -132,27 +136,27 @@ data class LiquidGlassPalette(
         }
 
         /**
-         * 全屏视频播放页 HUD 专用暗晶色板（不受系统日间主题干扰，确保高亮或暗场视频画面上均清晰通透）。
+         * 全屏视频播放页 HUD 专用 Clear 暗晶色板（零散射极低雾感，确保动态视频光影清透穿透）。
          */
         fun playerHud(): LiquidGlassPalette {
             return LiquidGlassPalette(
-                fillTop = argb(96, 24, 30, 42),
-                fillMid = argb(68, 12, 16, 24),
-                fillBottom = argb(92, 18, 24, 34),
-                domeGlossTop = argb(46, 255, 255, 255),
-                ambientSpot = argb(26, 241, 245, 249),
-                causticMid = argb(28, 203, 213, 225),
+                fillTop = argb(54, 22, 28, 40),
+                fillMid = argb(32, 10, 14, 22),
+                fillBottom = argb(50, 16, 22, 32),
+                domeGlossTop = argb(38, 255, 255, 255),
+                ambientSpot = argb(22, 241, 245, 249),
+                causticMid = argb(26, 203, 213, 225),
                 causticBottom = argb(44, 255, 255, 255),
-                rimTop = argb(114, 255, 255, 255),
-                rimMid = argb(52, 203, 213, 225),
-                rimBottom = argb(82, 241, 245, 249),
+                rimTop = argb(124, 255, 255, 255),
+                rimMid = argb(56, 203, 213, 225),
+                rimBottom = argb(88, 241, 245, 249),
             )
         }
     }
 }
 
 /**
- * Liquid Player 统一扩展中性语义配色表（高通透无色液态玻璃体系 + 清晰日夜对比度）。
+ * Liquid Player 统一扩展中性语义配色表（对齐 iOS 26 浅色冰晶 #F2F5F9 与深色暗晶 #090C12）。
  */
 @Immutable
 data class LiquidExtendedColors(
@@ -183,61 +187,64 @@ data class LiquidExtendedColors(
 )
 
 /**
- * 构建纯净无色中性语义配色（浅色冰晶 / 暗夜暗晶）。
+ * 构建纯净无色中性语义配色（支持「增强对比度」无障碍开关独立提亮次级文本与轮廓边）。
  */
-private fun buildDefaultColors(isNight: Boolean): LiquidExtendedColors {
+private fun buildDefaultColors(
+    isNight: Boolean,
+    increaseContrast: Boolean = false,
+): LiquidExtendedColors {
     return if (isNight) {
         LiquidExtendedColors(
             primary = Color(0xFFE2E8F0),
             onPrimary = Color(0xFF0F172A),
-            primaryContainer = Color(0xFF283243),
+            primaryContainer = Color(0xFF242D3D),
             onPrimaryContainer = Color(0xFFF8FAFC),
-            heroStart = Color(0xFF2E3849),
-            heroEnd = Color(0xFF3F4B5E),
+            heroStart = Color(0xFF2A3446),
+            heroEnd = Color(0xFF3B475A),
             onHero = Color.White,
-            windowBackground = Color(0xFF0B0E14),
-            surface = Color(0xFF151922),
-            surfaceVariant = Color(0xFF1E2430),
-            cardBorder = Color(0xFF2B3342),
+            windowBackground = Color(0xFF090C12),
+            surface = Color(0xFF131720),
+            surfaceVariant = Color(0xFF1B212E),
+            cardBorder = if (increaseContrast) Color(0xFF475569) else Color(0xFF222938),
             textPrimary = Color(0xFFF1F5F9),
-            textSecondary = Color(0xFF8B98AB),
+            textSecondary = if (increaseContrast) Color(0xFFCBD5E1) else Color(0xFF8B98AB),
             controlDisabled = Color(0xFF4B5563),
-            floatingNavBackground = Color(0xF0151922),
-            toastBackground = Color(0xF0151922),
-            toastStroke = Color(0xFF475569),
-            toastDot = Color(0xFFE2E8F0),
+            floatingNavBackground = Color(0xF0131720),
+            toastBackground = Color(0xF0131720),
+            toastStroke = if (increaseContrast) Color(0xFF94A3B8) else Color(0xFF475569),
+            toastDot = Color(0xFF0A84FF),
             toastText = Color(0xFFF1F5F9),
-            toastAction = Color(0xFFE2E8F0),
-            success = Color(0xFF10B981),
-            warning = Color(0xFFF59E0B),
-            error = Color(0xFFF87171),
+            toastAction = Color(0xFF60A5FA),
+            success = Color(0xFF30D158),
+            warning = Color(0xFFFF9F0A),
+            error = Color(0xFFFF453A),
             isClearLiquidDefault = true,
         )
     } else {
         LiquidExtendedColors(
-            primary = Color(0xFF1E293B),
+            primary = Color(0xFF0F172A),
             onPrimary = Color.White,
             primaryContainer = Color(0xFFE2E8F0),
-            onPrimaryContainer = Color(0xFF1E293B),
+            onPrimaryContainer = Color(0xFF0F172A),
             heroStart = Color(0xFF334155),
             heroEnd = Color(0xFF475569),
             onHero = Color.White,
-            windowBackground = Color(0xFFEEF1F5),
-            surface = Color.White,
-            surfaceVariant = Color(0xFFE6EAF0),
-            cardBorder = Color(0xFFD5DCE4),
-            textPrimary = Color(0xFF111827),
-            textSecondary = Color(0xFF5A6577),
+            windowBackground = Color(0xFFF2F5F9),
+            surface = Color(0xFFFFFFFF),
+            surfaceVariant = Color(0xFFE6ECF4),
+            cardBorder = if (increaseContrast) Color(0xFF94A3B8) else Color(0xFFE2E8F0),
+            textPrimary = Color(0xFF0F172A),
+            textSecondary = if (increaseContrast) Color(0xFF334155) else Color(0xFF5A6577),
             controlDisabled = Color(0xFFCBD2DC),
             floatingNavBackground = Color(0xF5FFFFFF),
             toastBackground = Color(0xF5FFFFFF),
-            toastStroke = Color(0xFFCBD5E1),
-            toastDot = Color(0xFF334155),
-            toastText = Color(0xFF111827),
-            toastAction = Color(0xFF1E293B),
-            success = Color(0xFF047857),
+            toastStroke = if (increaseContrast) Color(0xFF64748B) else Color(0xFFCBD5E1),
+            toastDot = Color(0xFF0A84FF),
+            toastText = Color(0xFF0F172A),
+            toastAction = Color(0xFF0A84FF),
+            success = Color(0xFF248A3D),
             warning = Color(0xFFB45309),
-            error = Color(0xFFDC2626),
+            error = Color(0xFFFF3B30),
             isClearLiquidDefault = true,
         )
     }
@@ -337,7 +344,19 @@ val LocalLiquidColors: ProvidableCompositionLocal<LiquidExtendedColors> =
     staticCompositionLocalOf { buildDefaultColors(isNight = false) }
 
 /**
- * 便捷访问当前主题上下文中的扩展语义色、液态玻璃色板、渲染档位与 Backdrop 采样源。
+ * 三项正交解耦的无障碍视觉辅助状态。
+ */
+val LocalLiquidAccessibility: ProvidableCompositionLocal<LiquidAccessibilitySpec> =
+    staticCompositionLocalOf { LiquidAccessibilitySpec() }
+
+/**
+ * 当前主界面悬浮液态玻璃的镜面高光入射角（采用动态 `compositionLocalOf`，30Hz 更新时仅通知高光着色器，避免全局树重组）。
+ */
+val LocalMotionSpecularAngle: ProvidableCompositionLocal<Float> =
+    compositionLocalOf { LiquidMotionSpecularController.DEFAULT_STATIC_ANGLE_DEG }
+
+/**
+ * 便捷访问当前主题上下文中的扩展语义色、液态玻璃色板、渲染档位、无障碍与 Backdrop 采样源。
  */
 object LiquidPlayerTheme {
     val colors: LiquidExtendedColors
@@ -360,6 +379,16 @@ object LiquidPlayerTheme {
         @ReadOnlyComposable
         get() = LocalIsNight.current
 
+    val accessibility: LiquidAccessibilitySpec
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalLiquidAccessibility.current
+
+    val motionSpecularAngle: Float
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMotionSpecularAngle.current
+
     val wallBackdrop: Backdrop
         @Composable
         @ReadOnlyComposable
@@ -371,12 +400,13 @@ object LiquidPlayerTheme {
         get() = LocalContentBackdrop.current
 
     /**
-     * 当前是否启用了高通透无色液态玻璃高亮态（未选 GlassRenderTier.Off）。
+     * 当前是否启用了高通透无色液态玻璃高亮态（未选 GlassRenderTier.Off 且未开启降低透明度）。
      */
     val isClearGlassHighlight: Boolean
         @Composable
         @ReadOnlyComposable
-        get() = LocalGlassRenderTier.current != GlassRenderTier.Off
+        get() = LocalGlassRenderTier.current != GlassRenderTier.Off &&
+            !LocalLiquidAccessibility.current.reduceTransparency
 }
 
 /**
@@ -403,25 +433,31 @@ internal fun liquidText(zh: String, en: String): String {
 }
 
 /**
- * Liquid Player 统一 Compose 高通透液态玻璃主题包装器：
- * - 自动监听系统省电模式变化，确保 [GlassRenderTier.Auto] 在开关省电模式时即时平滑降级或恢复；
- * - 向子树提供 [LocalWallBackdrop]、[LocalContentBackdrop]、[LocalGlassRenderTier] 与日夜中性色板。
+ * Liquid Player 统一 Compose iOS 26 液态玻璃主题包装器：
+ * - 自动监听系统省电模式与动画缩放变化；
+ * - 提供五重门控体感边缘高光 [LocalMotionSpecularAngle] 与三项解耦无障碍 [LocalLiquidAccessibility]。
  */
 @Composable
 fun LiquidPlayerTheme(
     darkMode: DarkMode = DarkMode.Auto,
     glassRenderTier: GlassRenderTier = GlassRenderTier.Auto,
+    isPlayerScreen: Boolean = false,
+    reduceTransparency: Boolean = false,
+    reduceMotion: Boolean? = null,
     wallBackdrop: Backdrop = LocalWallBackdrop.current,
     contentBackdrop: Backdrop = LocalContentBackdrop.current,
     typography: Typography = MaterialTheme.typography,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isNight = resolveIsNight(darkMode)
 
-    // 监听系统省电模式广播，确保 Auto 档位及时响应
     var isPowerSaveMode by remember(context) {
         mutableStateOf(GlassRenderTier.isPowerSaveMode(context))
+    }
+    var systemReduceMotion by remember(context) {
+        mutableStateOf(readAnimatorDurationScale(context) <= 0f)
     }
     val isLowRamDevice = remember(context) {
         GlassRenderTier.isLowRamDevice(context)
@@ -451,14 +487,39 @@ fun LiquidPlayerTheme(
         }
     }
 
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                systemReduceMotion = readAnimatorDurationScale(context) <= 0f
+                isPowerSaveMode = GlassRenderTier.isPowerSaveMode(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val resolvedTier = remember(glassRenderTier, isPowerSaveMode, isLowRamDevice) {
         glassRenderTier.resolve(
             isPowerSaveMode = isPowerSaveMode,
             isLowRamDevice = isLowRamDevice,
         )
     }
+
+    val effectiveReduceMotion = reduceMotion ?: systemReduceMotion
+    val accessibilitySpec = remember(reduceTransparency, effectiveReduceMotion) {
+        LiquidAccessibilitySpec(
+            reduceTransparency = reduceTransparency,
+            increaseContrast = false,
+            reduceMotion = effectiveReduceMotion,
+        )
+    }
+
     val liquidPalette = remember(isNight) { LiquidGlassPalette.default(isNight) }
-    val extendedColors = remember(isNight) { buildDefaultColors(isNight = isNight) }
+    val extendedColors = remember(isNight) {
+        buildDefaultColors(isNight = isNight, increaseContrast = false)
+    }
     val materialColorScheme = remember(extendedColors, isNight) {
         buildMaterialColorScheme(colors = extendedColors, isNight = isNight)
     }
@@ -470,6 +531,8 @@ fun LiquidPlayerTheme(
         LocalLiquidPalette provides liquidPalette,
         LocalIsNight provides isNight,
         LocalLiquidColors provides extendedColors,
+        LocalLiquidAccessibility provides accessibilitySpec,
+        LocalMotionSpecularAngle provides LiquidMotionSpecularController.DEFAULT_STATIC_ANGLE_DEG,
     ) {
         MaterialTheme(
             colorScheme = materialColorScheme,

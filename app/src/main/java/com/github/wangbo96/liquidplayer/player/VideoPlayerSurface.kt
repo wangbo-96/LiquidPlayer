@@ -25,6 +25,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.model.AspectRatioMode
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
+import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidAccessibility
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import kotlin.math.roundToInt
@@ -33,12 +34,16 @@ import kotlin.math.roundToInt
  * 决定当前视频画面应使用 TextureView 还是 SurfaceView：
  * 1. 当启用了水平镜像、双指缩放或平移时，强制选用 TextureView（SurfaceView 硬件打孔层在多数安卓设备上不支持镜像翻转与自由变换）；
  * 2. 若用户显式开启“极致省电渲染视图”，回退为低功耗 SurfaceView；
- * 3. 其余场景按液态玻璃档位自适应：FullRefraction 启用 TextureView 配合 layerBackdrop 实现动态视频光学折射，Lightweight/Off 使用 SurfaceView。
+ * 3. 其余场景按液态玻璃档位自适应：FullRefraction 启用 TextureView 配合 layerBackdrop，
+ *    常规状态下提供动态视频透镜折射，开启无障碍“降低透明度”时提供真实的 32dp 重度磨砂视频背景柔光；
+ *    Lightweight / Off 使用低功耗 SurfaceView。
  */
 fun shouldUseTextureViewSurface(
     glassRenderTier: GlassRenderTier,
     preferPowerSavingSurface: Boolean,
     transform: VideoTransformState,
+    @Suppress("UNUSED_PARAMETER")
+    reduceTransparency: Boolean = false,
 ): Boolean {
     if (transform.hasActiveTransform) {
         return true
@@ -135,10 +140,12 @@ fun VideoPlayerSurface(
     onSurfaceViewChanged: (SurfaceView?) -> Unit = {},
 ) {
     val playerState by controller.state.collectAsState()
+    val reduceTransparency = LocalLiquidAccessibility.current.reduceTransparency
     val useTextureView = shouldUseTextureViewSurface(
         glassRenderTier = glassRenderTier,
         preferPowerSavingSurface = preferPowerSavingSurface,
         transform = transform,
+        reduceTransparency = reduceTransparency,
     )
 
     // 仅在 TextureView 模式下接入 layerBackdrop，避免对硬件打孔 SurfaceView 做无效离屏采样

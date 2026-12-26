@@ -96,7 +96,8 @@ private const val HORIZONTAL_DRAG_RATIO = 0.72f
 /**
  * 为 `LazyColumn` 提供随手指滑动快速多选与边缘自动滚动能力：
  * - 普通模式下长按任意可选条目进入多选，不松手直接滑动即可连续选中；
- * - 多选模式下沿左侧复选框区域任意方向滑动、卡片内横向/斜向起滑，或短按约 220ms 后任意方向拖动均可快速连选；
+ * - 多选模式下长按任意可选条目（不拖动）退出多选；
+ * - 多选模式下沿左侧复选框区域任意方向滑动、卡片内横向/斜向起滑，或长按后拖动均可快速连选；
  * - 多选模式下在卡片右侧内容区纵向滑动时自动让位给原生滚动，确保长列表自由浏览不卡顿。
  */
 fun Modifier.lazyListDragSelect(
@@ -106,6 +107,7 @@ fun Modifier.lazyListDragSelect(
     selectedKeys: Set<String>,
     onEnterSelectionMode: () -> Unit,
     onSelectionChange: (Set<String>) -> Unit,
+    onExitSelectionMode: (() -> Unit)? = null,
     horizontalContentPadding: Dp = 16.dp,
     topAutoScrollThreshold: Dp = 136.dp,
     bottomAutoScrollThreshold: Dp = 148.dp,
@@ -125,6 +127,7 @@ fun Modifier.lazyListDragSelect(
     val latestSelectionMode by rememberUpdatedState(selectionMode)
     val latestSelectedKeys by rememberUpdatedState(selectedKeys)
     val latestOnEnterSelection by rememberUpdatedState(onEnterSelectionMode)
+    val latestOnExitSelection by rememberUpdatedState(onExitSelectionMode)
     val latestOnSelectionChange by rememberUpdatedState(onSelectionChange)
 
     val horizontalPadPx = with(density) { horizontalContentPadding.toPx() }
@@ -175,7 +178,7 @@ fun Modifier.lazyListDragSelect(
             val startedInSelection = latestSelectionMode
             val onCheckboxRail = startedInSelection && down.position.x <= startHit.left + checkboxHotspotWidthPx
             val touchSlop = viewConfiguration.touchSlop
-            val holdTimeoutMs = if (startedInSelection) {
+            val holdTimeoutMs = if (startedInSelection && latestOnExitSelection == null) {
                 SELECTION_MODE_HOLD_TIMEOUT_MS
             } else {
                 viewConfiguration.longPressTimeoutMillis
@@ -218,6 +221,7 @@ fun Modifier.lazyListDragSelect(
 
             if (!dragEngaged) return@awaitEachGesture
 
+            val exitOnReleaseIfNoMove = startedInSelection && engagedByHold && latestOnExitSelection != null
             if (!startedInSelection) {
                 latestOnEnterSelection()
             }
@@ -230,6 +234,7 @@ fun Modifier.lazyListDragSelect(
             val engageOrigin = currentPos
             // 长按触发时需手指实际移动超出 touchSlop 才开始扫选其他项，防止顶栏/最近播放收起导致位移误选
             var rangeSweepActive = !engagedByHold
+            var releasedNormally = false
 
             fun applyToIndex(targetIndex: Int, emitStepHaptic: Boolean) {
                 val updated = computeDragSelectionKeys(
@@ -245,13 +250,15 @@ fun Modifier.lazyListDragSelect(
                 }
             }
 
-            val initialTarget = if (rangeSweepActive) {
-                hitTest(currentPos, allowNearest = true)?.index ?: anchorIndex
-            } else {
-                anchorIndex
+            if (!exitOnReleaseIfNoMove) {
+                val initialTarget = if (rangeSweepActive) {
+                    hitTest(currentPos, allowNearest = true)?.index ?: anchorIndex
+                } else {
+                    anchorIndex
+                }
+                lastActiveIndex = initialTarget
+                applyToIndex(initialTarget, emitStepHaptic = false)
             }
-            lastActiveIndex = initialTarget
-            applyToIndex(initialTarget, emitStepHaptic = false)
 
             val autoScrollJob = coroutineScope.launch {
                 var prevFrameNanos = withFrameNanos { it }
@@ -289,6 +296,7 @@ fun Modifier.lazyListDragSelect(
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     change.consume()
                     if (!change.pressed) {
+                        releasedNormally = true
                         break
                     }
                     currentPos = change.position
@@ -296,6 +304,12 @@ fun Modifier.lazyListDragSelect(
                         val moveDist = hypot(currentPos.x - engageOrigin.x, currentPos.y - engageOrigin.y)
                         if (moveDist < touchSlop) continue
                         rangeSweepActive = true
+                        if (exitOnReleaseIfNoMove) {
+                            val target = hitTest(currentPos, allowNearest = true)?.index ?: anchorIndex
+                            lastActiveIndex = target
+                            applyToIndex(target, emitStepHaptic = true)
+                            continue
+                        }
                     }
                     val hovered = hitTest(currentPos, allowNearest = true)
                     if (hovered != null && hovered.index != lastActiveIndex) {
@@ -306,6 +320,10 @@ fun Modifier.lazyListDragSelect(
             } finally {
                 autoScrollJob.cancel()
             }
+
+            if (releasedNormally && exitOnReleaseIfNoMove && !rangeSweepActive) {
+                latestOnExitSelection?.invoke()
+            }
         }
     }
 }
@@ -313,7 +331,8 @@ fun Modifier.lazyListDragSelect(
 /**
  * 为 `LazyVerticalGrid` 提供随手指滑动快速多选与边缘自动滚动能力：
  * - 普通模式下长按任意视频卡片进入多选，不松手直接滑动即可跨行列连续选中；
- * - 多选模式下在卡片右上角复选框区域任意方向滑动、卡片内横向/斜向起滑，或短按约 220ms 后任意方向拖动均可快速连选；
+ * - 多选模式下长按任意视频卡片（不拖动）退出多选；
+ * - 多选模式下在卡片右上角复选框区域任意方向滑动、卡片内横向/斜向起滑，或长按后拖动均可快速连选；
  * - 多选模式下非复选框区域的纯纵向滑动自动让位给原生网格滚动。
  */
 fun Modifier.lazyGridDragSelect(
@@ -323,6 +342,7 @@ fun Modifier.lazyGridDragSelect(
     selectedKeys: Set<String>,
     onEnterSelectionMode: () -> Unit,
     onSelectionChange: (Set<String>) -> Unit,
+    onExitSelectionMode: (() -> Unit)? = null,
     horizontalContentPadding: Dp = 16.dp,
     topAutoScrollThreshold: Dp = 136.dp,
     bottomAutoScrollThreshold: Dp = 148.dp,
@@ -342,6 +362,7 @@ fun Modifier.lazyGridDragSelect(
     val latestSelectionMode by rememberUpdatedState(selectionMode)
     val latestSelectedKeys by rememberUpdatedState(selectedKeys)
     val latestOnEnterSelection by rememberUpdatedState(onEnterSelectionMode)
+    val latestOnExitSelection by rememberUpdatedState(onExitSelectionMode)
     val latestOnSelectionChange by rememberUpdatedState(onSelectionChange)
 
     val horizontalPadPx = with(density) { horizontalContentPadding.toPx() }
@@ -414,7 +435,7 @@ fun Modifier.lazyGridDragSelect(
                 down.position.x >= startHit.right - checkboxHotspotSizePx &&
                 down.position.y <= startHit.top + checkboxHotspotSizePx
             val touchSlop = viewConfiguration.touchSlop
-            val holdTimeoutMs = if (startedInSelection) {
+            val holdTimeoutMs = if (startedInSelection && latestOnExitSelection == null) {
                 SELECTION_MODE_HOLD_TIMEOUT_MS
             } else {
                 viewConfiguration.longPressTimeoutMillis
@@ -457,6 +478,7 @@ fun Modifier.lazyGridDragSelect(
 
             if (!dragEngaged) return@awaitEachGesture
 
+            val exitOnReleaseIfNoMove = startedInSelection && engagedByHold && latestOnExitSelection != null
             if (!startedInSelection) {
                 latestOnEnterSelection()
             }
@@ -468,6 +490,7 @@ fun Modifier.lazyGridDragSelect(
             var lastActiveIndex = anchorIndex
             val engageOrigin = currentPos
             var rangeSweepActive = !engagedByHold
+            var releasedNormally = false
 
             fun applyToIndex(targetIndex: Int, emitStepHaptic: Boolean) {
                 val updated = computeDragSelectionKeys(
@@ -483,13 +506,15 @@ fun Modifier.lazyGridDragSelect(
                 }
             }
 
-            val initialTarget = if (rangeSweepActive) {
-                hitTest(currentPos, allowNearest = true)?.index ?: anchorIndex
-            } else {
-                anchorIndex
+            if (!exitOnReleaseIfNoMove) {
+                val initialTarget = if (rangeSweepActive) {
+                    hitTest(currentPos, allowNearest = true)?.index ?: anchorIndex
+                } else {
+                    anchorIndex
+                }
+                lastActiveIndex = initialTarget
+                applyToIndex(initialTarget, emitStepHaptic = false)
             }
-            lastActiveIndex = initialTarget
-            applyToIndex(initialTarget, emitStepHaptic = false)
 
             val autoScrollJob = coroutineScope.launch {
                 var prevFrameNanos = withFrameNanos { it }
@@ -527,6 +552,7 @@ fun Modifier.lazyGridDragSelect(
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     change.consume()
                     if (!change.pressed) {
+                        releasedNormally = true
                         break
                     }
                     currentPos = change.position
@@ -534,6 +560,12 @@ fun Modifier.lazyGridDragSelect(
                         val moveDist = hypot(currentPos.x - engageOrigin.x, currentPos.y - engageOrigin.y)
                         if (moveDist < touchSlop) continue
                         rangeSweepActive = true
+                        if (exitOnReleaseIfNoMove) {
+                            val target = hitTest(currentPos, allowNearest = true)?.index ?: anchorIndex
+                            lastActiveIndex = target
+                            applyToIndex(target, emitStepHaptic = true)
+                            continue
+                        }
                     }
                     val hovered = hitTest(currentPos, allowNearest = true)
                     if (hovered != null && hovered.index != lastActiveIndex) {
@@ -543,6 +575,10 @@ fun Modifier.lazyGridDragSelect(
                 }
             } finally {
                 autoScrollJob.cancel()
+            }
+
+            if (releasedNormally && exitOnReleaseIfNoMove && !rangeSweepActive) {
+                latestOnExitSelection?.invoke()
             }
         }
     }

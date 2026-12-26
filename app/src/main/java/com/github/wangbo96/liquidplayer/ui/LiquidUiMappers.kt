@@ -2,6 +2,7 @@ package com.github.wangbo96.liquidplayer.ui
 
 import android.content.Context
 import android.net.Uri
+import android.provider.Settings
 import com.github.wangbo96.liquidplayer.BuildConfig
 import com.github.wangbo96.liquidplayer.cast.DlnaCastSessionState
 import com.github.wangbo96.liquidplayer.cast.DlnaDevice
@@ -13,6 +14,7 @@ import com.github.wangbo96.liquidplayer.data.media.FolderSummary
 import com.github.wangbo96.liquidplayer.data.media.VideoItem
 import com.github.wangbo96.liquidplayer.data.prefs.AppDarkMode
 import com.github.wangbo96.liquidplayer.data.prefs.AspectRatioPreference
+import com.github.wangbo96.liquidplayer.data.prefs.BackgroundLeaveBehavior
 import com.github.wangbo96.liquidplayer.data.prefs.DecoderPreference
 import com.github.wangbo96.liquidplayer.data.prefs.DefaultVideoSection
 import com.github.wangbo96.liquidplayer.data.prefs.GesturePreferences
@@ -28,6 +30,7 @@ import com.github.wangbo96.liquidplayer.data.prefs.VideoSortBy
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.model.AppSettingsUi
 import com.github.wangbo96.liquidplayer.design.model.AspectRatioMode
+import com.github.wangbo96.liquidplayer.design.model.BackgroundPlayBehavior
 import com.github.wangbo96.liquidplayer.design.model.DecoderMode
 import com.github.wangbo96.liquidplayer.design.model.DlnaCastUiState
 import com.github.wangbo96.liquidplayer.design.model.DlnaDeviceUi
@@ -106,6 +109,18 @@ fun ResumeStrategy.toDataResumePolicy(): ResumePolicy = when (this) {
     ResumeStrategy.AlwaysResume -> ResumePolicy.ALWAYS_RESUME
     ResumeStrategy.AskEveryTime -> ResumePolicy.ASK
     ResumeStrategy.StartFromBeginning -> ResumePolicy.ALWAYS_RESTART
+}
+
+fun BackgroundLeaveBehavior.toUiBackgroundPlayBehavior(): BackgroundPlayBehavior = when (this) {
+    BackgroundLeaveBehavior.PAUSE -> BackgroundPlayBehavior.Pause
+    BackgroundLeaveBehavior.AUTO_PIP -> BackgroundPlayBehavior.AutoPip
+    BackgroundLeaveBehavior.BACKGROUND_AUDIO -> BackgroundPlayBehavior.BackgroundAudio
+}
+
+fun BackgroundPlayBehavior.toDataBackgroundLeaveBehavior(): BackgroundLeaveBehavior = when (this) {
+    BackgroundPlayBehavior.Pause -> BackgroundLeaveBehavior.PAUSE
+    BackgroundPlayBehavior.AutoPip -> BackgroundLeaveBehavior.AUTO_PIP
+    BackgroundPlayBehavior.BackgroundAudio -> BackgroundLeaveBehavior.BACKGROUND_AUDIO
 }
 
 fun AspectRatioPreference.toUiAspectRatio(): AspectRatioMode = when (this) {
@@ -440,12 +455,11 @@ fun PlayerPreferences.toAppSettingsUi(
         useTextureViewForGlassHud = !powerSaveSurfaceView,
         defaultDecoder = defaultDecoder.toUiDecoderMode(),
         resumeStrategy = resumePolicy.toUiResumeStrategy(),
-        autoPipEnabled = autoPipEnabled,
+        backgroundPlayBehavior = backgroundLeaveBehavior.toUiBackgroundPlayBehavior(),
         autoPlayNext = autoPlayNext,
         rememberSpeed = rememberSpeed,
         rememberBrightness = rememberBrightness,
         rememberAspectRatio = rememberAspectRatio,
-        rememberBackgroundPlay = rememberBackgroundPlay,
         showTopBarClock = showTopBarClock,
         showTopBarBattery = showTopBarBattery,
         showRemainingTime = showRemainingTime,

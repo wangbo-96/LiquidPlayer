@@ -1,7 +1,5 @@
 package com.github.wangbo96.liquidplayer.design.components
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -18,6 +16,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,9 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
@@ -49,7 +45,6 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -67,24 +62,192 @@ import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShap
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpec
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
+import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.LocalChromeOpticalState
+import com.github.wangbo96.liquidplayer.design.glass.computeAdaptiveTintedGlassColors
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
+import com.github.wangbo96.liquidplayer.design.glass.liquidTouchFeedback
+import com.github.wangbo96.liquidplayer.design.glass.thinOverlayFill
 import com.github.wangbo96.liquidplayer.design.glass.toClipPath
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalContentBackdrop
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
 import com.github.wangbo96.liquidplayer.design.theme.LocalIsNight
+import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidAccessibility
 import com.github.wangbo96.liquidplayer.design.theme.liquidText
 import com.kyant.backdrop.Backdrop
-import kotlin.math.min
 
 private val SplitTopBarButtonSize = 40.dp
-private val SplitTopBarHeight = 48.dp
+private val SplitTopBarHeight = 46.dp
 
 /**
- * 仿 iOS 26 分离式悬浮液态玻璃顶栏：
- * - 左侧返回按钮呈独立圆形液态玻璃球；
- * - 中间标题轻盈浮空，支持传入 [onTitleLongClick] 实现隐藏私密保险箱长按唤醒；
- * - 右侧操作区按按钮数量自动呈现独立圆球（1 项）或紧凑玻璃胶囊（多项），零操作时不渲染空壳。
+ * iOS 26 呼吸感无框大标题顶栏（配合 [com.github.wangbo96.liquidplayer.design.glass.LiquidScrollEdgeEffect] 使用）：
+ * - 静止态（[collapseFraction] = 0f）：无背景灰罩，左侧呈现 `30sp Bold` 无框大标题（完整保留静默长按唤醒私密保险箱），
+ *   右上仅悬浮一枚紧凑 `40dp` `RegularThin` 液态玻璃胶囊；
+ * - 滚动折叠态（[collapseFraction] -> 1f）：大标题平滑上收为 `18sp SemiBold` 内联顶栏标题，
+ *   右上胶囊与返回圆球随底层滚入缩略图动态加深浮空阴影。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun LiquidLargeTitleTopBar(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    collapseFraction: Float = 0f,
+    onTitleLongClick: (() -> Unit)? = null,
+    onBackClick: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    backdrop: Backdrop = LocalContentBackdrop.current,
+) {
+    val colors = LiquidPlayerTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val topOptical = LocalChromeOpticalState.current?.topSample
+    val clampedCollapse = collapseFraction.coerceIn(0f, 1f)
+    val effectiveOverlap = maxOf(clampedCollapse, topOptical?.contentOverlapFraction ?: 0f)
+    val topShadowTint = topOptical?.ambientShadowTint ?: Color.Unspecified
+    val topBgLum = topOptical?.backdropLuminance ?: Float.NaN
+    val inlineAlpha = ((clampedCollapse - 0.35f) / 0.65f).coerceIn(0f, 1f)
+    val expandedAlpha = (1f - clampedCollapse * 1.45f).coerceIn(0f, 1f)
+    val expandedHeightFactor = (1f - clampedCollapse).coerceIn(0f, 1f)
+
+    val titleClickModifier = if (onTitleLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = {},
+            onLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onTitleLongClick()
+            },
+        )
+    } else {
+        Modifier
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+    ) {
+        // 第一行：左侧返回圆球（可选） + 折叠态内联标题 / 静止态无返回键时的紧凑留白 + 右上悬浮胶囊
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = SplitTopBarHeight),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBackClick != null) {
+                LiquidIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = liquidText("返回", "Back"),
+                    onClick = onBackClick,
+                    size = SplitTopBarButtonSize,
+                    iconSize = 20.dp,
+                    useGlassBackground = true,
+                    backdrop = backdrop,
+                    variant = LiquidGlassVariant.RegularThin,
+                    contentOverlapFraction = effectiveOverlap,
+                    ambientShadowTint = topShadowTint,
+                    backdropLuminance = topBgLum,
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+            }
+
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (onBackClick != null || inlineAlpha > 0.01f) {
+                    val effectiveAlpha = if (onBackClick != null) 1f else inlineAlpha
+                    Column(
+                        modifier = titleClickModifier.graphicsLayer {
+                            alpha = effectiveAlpha
+                            translationY = (1f - effectiveAlpha) * 6.dp.toPx()
+                        },
+                    ) {
+                        Text(
+                            text = title,
+                            color = colors.textPrimary,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                letterSpacing = (-0.2).sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                color = colors.textSecondary,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            SplitTopBarActionsGroup(
+                backdrop = backdrop,
+                spec = LiquidGlassSpecs.RegularThin,
+                variant = LiquidGlassVariant.RegularThin,
+                contentOverlapFraction = effectiveOverlap,
+                ambientShadowTint = topShadowTint,
+                backdropLuminance = topBgLum,
+                contentColor = colors.textPrimary,
+                actions = actions,
+            )
+        }
+
+        // 第二行：仅在一级无返回键页面展示呼吸感无框 30sp 大标题，随滚动平滑折叠消隐
+        if (onBackClick == null && expandedHeightFactor > 0.02f) {
+            val maxBlockHeight = if (!subtitle.isNullOrBlank()) 56.dp else 42.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(maxBlockHeight * expandedHeightFactor)
+                    .padding(start = 2.dp, top = 2.dp)
+                    .graphicsLayer {
+                        alpha = expandedAlpha
+                        val scale = 0.94f + 0.06f * expandedHeightFactor
+                        scaleX = scale
+                        scaleY = scale
+                        translationY = -(1f - expandedHeightFactor) * 10.dp.toPx()
+                    }
+                    .then(titleClickModifier),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = title,
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 30.sp,
+                        lineHeight = 34.sp,
+                        letterSpacing = (-0.6).sp,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = colors.textSecondary,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 兼容版分离式悬浮液态玻璃顶栏（用于子页面、多选顶栏及内联标题场景）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -99,7 +262,7 @@ fun LiquidTopBar(
     floatingCapsule: Boolean = true,
     backdrop: Backdrop = LocalContentBackdrop.current,
     spec: LiquidGlassSpec = LiquidGlassSpecs.FloatingButton,
-    scrimAlpha: Float = 1f,
+    scrimAlpha: Float = 0f,
 ) {
     val haptic = LocalHapticFeedback.current
     LiquidTopBar(
@@ -169,36 +332,26 @@ fun LiquidTopBar(
     wrapTitleInCapsule: Boolean = false,
     backdrop: Backdrop = LocalContentBackdrop.current,
     spec: LiquidGlassSpec = LiquidGlassSpecs.FloatingButton,
-    scrimAlpha: Float = 1f,
+    scrimAlpha: Float = 0f,
 ) {
     val colors = LiquidPlayerTheme.colors
     val isNight = LocalIsNight.current
     val isGlassOff = LocalGlassRenderTier.current == GlassRenderTier.Off
     val clampedScrimAlpha = scrimAlpha.coerceIn(0f, 1f)
 
-    val topScrimBase = if (isNight) Color(0xFF151B26) else Color(0xFFF1F4F8)
-    val topScrimBrush = remember(topScrimBase, isGlassOff) {
-        if (isGlassOff) {
-            Brush.verticalGradient(
-                0f to topScrimBase.copy(alpha = 0.88f),
-                0.62f to topScrimBase.copy(alpha = 0.72f),
-                0.88f to topScrimBase.copy(alpha = 0.24f),
-                1f to Color.Transparent,
-            )
-        } else {
-            Brush.verticalGradient(
-                0f to topScrimBase.copy(alpha = 0.60f),
-                0.48f to topScrimBase.copy(alpha = 0.38f),
-                0.78f to topScrimBase.copy(alpha = 0.14f),
-                1f to Color.Transparent,
-            )
-        }
+    val topScrimBase = colors.windowBackground
+    val topScrimBrush = remember(topScrimBase, isGlassOff, isNight) {
+        Brush.verticalGradient(
+            0f to topScrimBase.copy(alpha = if (isGlassOff) 0.90f else 0.64f),
+            0.56f to topScrimBase.copy(alpha = if (isGlassOff) 0.68f else 0.34f),
+            1f to Color.Transparent,
+        )
     }
 
     val outerPadding = if (floatingCapsule) {
-        PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 10.dp)
+        PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 8.dp)
     } else {
-        PaddingValues(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 8.dp)
+        PaddingValues(start = 8.dp, top = 4.dp, end = 8.dp, bottom = 6.dp)
     }
 
     Box(
@@ -227,6 +380,7 @@ fun LiquidTopBar(
                                 shape = CircleShape,
                                 backdrop = backdrop,
                                 spec = spec,
+                                variant = LiquidGlassVariant.RegularThin,
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -247,6 +401,7 @@ fun LiquidTopBar(
                         useGlassBackground = true,
                         backdrop = backdrop,
                         spec = spec,
+                        variant = LiquidGlassVariant.RegularThin,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                 }
@@ -264,7 +419,8 @@ fun LiquidTopBar(
                         .liquidGlass(
                             shape = ContinuousRoundedCornerShape(50),
                             backdrop = backdrop,
-                            spec = LiquidGlassSpecs.ClearLiquidBar,
+                            spec = LiquidGlassSpecs.RegularThin,
+                            variant = LiquidGlassVariant.RegularThin,
                         )
                         .padding(start = 14.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -294,6 +450,10 @@ fun LiquidTopBar(
                 SplitTopBarActionsGroup(
                     backdrop = backdrop,
                     spec = spec,
+                    variant = LiquidGlassVariant.RegularThin,
+                    contentOverlapFraction = clampedScrimAlpha,
+                    ambientShadowTint = Color.Unspecified,
+                    backdropLuminance = Float.NaN,
                     contentColor = colors.textPrimary,
                     actions = actions,
                 )
@@ -306,6 +466,10 @@ fun LiquidTopBar(
 private fun SplitTopBarActionsGroup(
     backdrop: Backdrop,
     spec: LiquidGlassSpec,
+    variant: LiquidGlassVariant?,
+    contentOverlapFraction: Float,
+    ambientShadowTint: Color,
+    backdropLuminance: Float,
     contentColor: Color,
     actions: @Composable RowScope.() -> Unit,
 ) {
@@ -345,6 +509,10 @@ private fun SplitTopBarActionsGroup(
                     shape = if (isSingleCircle) CircleShape else ContinuousRoundedCornerShape(50),
                     backdrop = backdrop,
                     spec = spec,
+                    variant = variant,
+                    contentOverlapFraction = contentOverlapFraction,
+                    ambientShadowTint = ambientShadowTint,
+                    backdropLuminance = backdropLuminance,
                 )
             )
         }.first().measure(Constraints.fixed(shellW, shellH))
@@ -361,7 +529,9 @@ private fun SplitTopBarActionsGroup(
 }
 
 /**
- * 圆形液态玻璃图标按钮（支持最小 48dp 无障碍触控热区、按压弹性缩放与全屏播放器暗晶模式 [forceDarkGlass]）。
+ * 圆形液态玻璃图标按钮：
+ * - 升级为 iOS 26 流体按压微膨胀（`1.06x`）+ 指尖径向追光（[liquidTouchFeedback]）；
+ * - 支持传入 [variant]（如全屏播放页锁屏球 `LiquidGlassVariant.Clear`）与 [opticalReveal] 光学显影。
  */
 @Composable
 fun LiquidIconButton(
@@ -373,25 +543,25 @@ fun LiquidIconButton(
     size: Dp = 42.dp,
     touchMinSize: Dp = 48.dp,
     iconSize: Dp = 20.dp,
+    pressExpandScale: Float = 1.06f,
     tint: Color = LiquidPlayerTheme.colors.textPrimary,
     useGlassBackground: Boolean = true,
     forceDarkGlass: Boolean = false,
     backdrop: Backdrop = LocalContentBackdrop.current,
     spec: LiquidGlassSpec = LiquidGlassSpecs.FloatingButton,
     tier: GlassRenderTier? = null,
+    variant: LiquidGlassVariant? = null,
+    opticalReveal: Float = 1f,
+    contentOverlapFraction: Float = 0f,
+    ambientShadowTint: Color = Color.Unspecified,
+    backdropLuminance: Float = Float.NaN,
 ) {
     val colors = LiquidPlayerTheme.colors
     val isNight = forceDarkGlass || LocalIsNight.current
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
     val focused by interactionSource.collectIsFocusedAsState()
     val focusRingColor = (if (forceDarkGlass) Color.White else colors.primary).copy(
         alpha = if (isNight) 0.90f else 0.85f,
-    )
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.92f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 600f),
-        label = "liquid_icon_btn_scale",
     )
 
     val glassModifier = if (useGlassBackground) {
@@ -401,10 +571,16 @@ fun LiquidIconButton(
             tier = tier,
             spec = spec,
             forceDarkGlass = forceDarkGlass,
+            variant = variant ?: if (forceDarkGlass) LiquidGlassVariant.Clear else LiquidGlassVariant.RegularThin,
+            opticalReveal = opticalReveal,
+            contentOverlapFraction = contentOverlapFraction,
+            ambientShadowTint = ambientShadowTint,
+            backdropLuminance = backdropLuminance,
         )
     } else {
         Modifier
     }
+
     val focusRingModifier = if (focused && enabled) {
         Modifier.drawWithCache {
             val outline = CircleShape.createOutline(this.size, layoutDirection, this)
@@ -442,10 +618,13 @@ fun LiquidIconButton(
             modifier = Modifier
                 .size(size)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
                     alpha = if (enabled) 1f else 0.42f
                 }
+                .liquidTouchFeedback(
+                    enabled = enabled,
+                    expandScale = pressExpandScale,
+                    interactionSource = interactionSource,
+                )
                 .then(glassModifier)
                 .then(focusRingModifier),
             contentAlignment = Alignment.Center,
@@ -461,7 +640,9 @@ fun LiquidIconButton(
 }
 
 /**
- * 紧凑型液态玻璃胶囊操作按钮（支持图标 + 文案、强调态与全屏暗晶模式 [forceDarkGlass]）。
+ * 紧凑型液态玻璃胶囊操作按钮：
+ * - [tintVariant]：传入 `LiquidGlassVariant.Tinted(IceBlue / DangerRed)` 渲染单一主操作或破坏性确认着色液态玻璃；
+ * - [useThinOverlayOnly]：位于 `RegularThick` 弹窗/抽屉内部的次级按钮设为 `true`，改用极薄半透明填充层（彻底消除 Glass-on-Glass！）。
  */
 @Composable
 fun LiquidCapsuleButton(
@@ -474,228 +655,98 @@ fun LiquidCapsuleButton(
     forceDarkGlass: Boolean = false,
     backdrop: Backdrop = LocalContentBackdrop.current,
     tier: GlassRenderTier? = null,
+    tintVariant: LiquidGlassVariant.Tinted? = null,
+    useThinOverlayOnly: Boolean = false,
+    opticalReveal: Float = 1f,
 ) {
     val context = LocalContext.current
     val colors = LiquidPlayerTheme.colors
     val isNight = forceDarkGlass || LocalIsNight.current
+    val a11y = LocalLiquidAccessibility.current
     val effectiveTier = (tier ?: LocalGlassRenderTier.current).resolve(context)
-    val isGlassOff = effectiveTier == GlassRenderTier.Off
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 550f),
-        label = "liquid_capsule_btn_scale",
-    )
-    val pressHighlightAlphaState = animateFloatAsState(
-        targetValue = if (pressed && enabled) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 620f),
-        label = "liquid_capsule_btn_press_alpha",
-    )
 
-    val primaryColor = if (forceDarkGlass) Color(0xFFE2E8F0) else colors.primary
-    val onPrimaryColor = if (forceDarkGlass) Color(0xFF0F172A) else colors.onPrimary
-    val normalTextColor = if (forceDarkGlass) Color(0xFFF1F5F9) else colors.textPrimary
-
-    val spec = remember(emphasized, primaryColor, effectiveTier, isGlassOff) {
-        if (isGlassOff) {
-            LiquidGlassSpecs.FloatingButton.copy(
-                tintOverlay = if (emphasized) primaryColor else Color.Unspecified,
-            )
-        } else {
-            LiquidGlassSpecs.FloatingButton.copy(
-                refractionHeight = 13.dp,
-                refractionAmount = 28.dp,
-                depthEffect = true,
-                chromaticAberration = true,
-                surfaceAlphaScale = if (emphasized) 0.14f else 0.22f,
-                shadowRadius = if (effectiveTier == GlassRenderTier.Lightweight) 7.dp else 11.dp,
-                shadowAlpha = if (effectiveTier == GlassRenderTier.Lightweight) 0.07f else 0.11f,
-                drawDomeGloss = false,
-                drawInnerCaustic = false,
-                drawFresnelRim = false,
-                tintOverlay = Color.Unspecified,
-            )
-        }
-    }
-    val layerBlock = remember<GraphicsLayerScope.() -> Unit>(scaleState, enabled) {
-        {
-            val currentScale = scaleState.value
-            scaleX = currentScale
-            scaleY = currentScale
-            alpha = if (enabled) 1f else 0.45f
-        }
-    }
-    val contentColor = if (emphasized) onPrimaryColor else normalTextColor
-    val focusRingColor = if (emphasized) {
-        onPrimaryColor.copy(alpha = 0.92f)
+    val resolvedTintVariant = tintVariant ?: if (emphasized && !useThinOverlayOnly) {
+        LiquidGlassVariant.Tinted(LiquidGlassVariant.Tinted.IceBlue)
     } else {
-        primaryColor.copy(alpha = if (isNight) 0.90f else 0.85f)
+        null
     }
 
-    val capsuleOpticsModifier = Modifier.drawWithCache {
-        val w = size.width
-        val h = size.height
-        if (w <= 2f || h <= 2f) {
-            return@drawWithCache onDrawWithContent { drawContent() }
+    val tintedColors = if (resolvedTintVariant != null && !useThinOverlayOnly) {
+        remember(resolvedTintVariant, isNight, a11y.increaseContrast, a11y.reduceTransparency, effectiveTier) {
+            computeAdaptiveTintedGlassColors(
+                seedColor = resolvedTintVariant.seedColor,
+                backgroundLuminance = resolvedTintVariant.backgroundLuminanceHint,
+                isNight = isNight,
+                increaseContrast = a11y.increaseContrast,
+                reduceTransparency = a11y.reduceTransparency || effectiveTier == GlassRenderTier.Off,
+            )
         }
+    } else {
+        null
+    }
 
-        val outline = ContinuousCapsuleShape.createOutline(size, layoutDirection, this)
-        val clipBoundary = outline.toClipPath()
-        val focusStroke = if (focused && enabled) Stroke(width = 1.75.dp.toPx() * 2f) else null
+    val normalTextColor = if (forceDarkGlass) Color(0xFFF1F5F9) else colors.textPrimary
+    val contentColor = when {
+        tintedColors != null -> tintedColors.onTintContent
+        useThinOverlayOnly && emphasized -> if (isNight) Color.White else colors.primary
+        emphasized -> if (forceDarkGlass) Color(0xFF0F172A) else colors.onPrimary
+        else -> normalTextColor
+    }
+    val focusRingColor = (tintedColors?.onTintContent ?: colors.primary).copy(alpha = 0.88f)
 
-        if (isGlassOff) {
-            return@drawWithCache onDrawWithContent {
-                drawContent()
-                if (focusStroke != null) {
-                    clipPath(clipBoundary) {
-                        drawOutline(outline = outline, color = focusRingColor, style = focusStroke)
-                    }
-                }
-            }
-        }
-
-        val emphasizedFillBrush = if (emphasized) {
-            if (isNight) {
-                Brush.verticalGradient(
-                    0f to lerp(primaryColor, Color.White, 0.24f).copy(alpha = 0.72f),
-                    0.52f to primaryColor.copy(alpha = 0.64f),
-                    1f to lerp(primaryColor, Color(0xFF94A3B8), 0.18f).copy(alpha = 0.58f),
-                )
-            } else {
-                Brush.verticalGradient(
-                    0f to lerp(primaryColor, Color.White, 0.10f).copy(alpha = 0.60f),
-                    0.52f to primaryColor.copy(alpha = 0.67f),
-                    1f to lerp(primaryColor, Color.Black, 0.12f).copy(alpha = 0.75f),
-                )
-            }
-        } else {
-            null
-        }
-
-        val domeInsetX = min(6.dp.toPx(), w * 0.16f)
-        val domeTop = 1.dp.toPx()
-        val domeH = min(h * 0.34f, 14.dp.toPx()).coerceAtLeast(1f)
-        val domeWidth = (w - domeInsetX * 2f).coerceAtLeast(0f)
-        val domeCorner = CornerRadius(domeH * 0.5f, domeH * 0.5f)
-        val domeTopAlpha = when {
-            isNight && emphasized -> 0.44f
-            isNight -> 0.22f
-            emphasized -> 0.30f
-            else -> 0.52f
-        }
-        val domeBrush = Brush.verticalGradient(
-            colors = listOf(Color.White.copy(alpha = domeTopAlpha), Color.Transparent),
-            startY = domeTop,
-            endY = domeTop + domeH,
+    val surfaceModifier = if (useThinOverlayOnly) {
+        Modifier.thinOverlayFill(
+            shape = ContinuousCapsuleShape,
+            selected = emphasized,
+            pressed = pressed && enabled,
+            danger = tintVariant?.seedColor == LiquidGlassVariant.Tinted.DangerRed,
+            forceDarkGlass = forceDarkGlass,
         )
-        val pressOverlayColor = when {
-            emphasized -> Color.White.copy(alpha = if (isNight) 0.14f else 0.12f)
-            isNight -> Color.White.copy(alpha = 0.10f)
-            else -> Color(0xFF0F172A).copy(alpha = 0.05f)
-        }
+    } else {
+        Modifier.liquidGlass(
+            shape = ContinuousCapsuleShape,
+            backdrop = backdrop,
+            tier = tier,
+            forceDarkGlass = forceDarkGlass,
+            variant = resolvedTintVariant ?: if (forceDarkGlass) {
+                LiquidGlassVariant.Clear
+            } else {
+                LiquidGlassVariant.RegularThin
+            },
+            opticalReveal = opticalReveal,
+        )
+    }
 
-        val meniscusWidth = min(2.2.dp.toPx(), h * 0.085f)
-        val meniscusStroke = Stroke(width = meniscusWidth * 2f)
-        val meniscusBrush = when {
-            !isNight && !emphasized -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.66f),
-                0.44f to Color(0xFF64748B).copy(alpha = 0.14f),
-                0.82f to Color(0xFF334155).copy(alpha = 0.20f),
-                1f to Color.White.copy(alpha = 0.56f),
-            )
-            !isNight && emphasized -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.46f),
-                0.50f to Color.White.copy(alpha = 0.08f),
-                1f to Color.White.copy(alpha = 0.28f),
-            )
-            isNight && !emphasized -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.32f),
-                0.46f to Color(0xFFCBD5E1).copy(alpha = 0.09f),
-                1f to Color.White.copy(alpha = 0.25f),
-            )
-            else -> Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.50f),
-                0.52f to Color(0xFF94A3B8).copy(alpha = 0.12f),
-                1f to Color.White.copy(alpha = 0.32f),
-            )
-        }
-
-        val rimStroke = Stroke(width = 0.85.dp.toPx() * 2f)
-        val rimBrush = when {
-            !isNight && !emphasized -> Brush.linearGradient(
-                0f to Color.White.copy(alpha = 0.84f),
-                0.36f to Color(0xFF475569).copy(alpha = 0.28f),
-                0.78f to Color(0xFF334155).copy(alpha = 0.36f),
-                1f to Color(0xFF64748B).copy(alpha = 0.26f),
-                start = Offset.Zero,
-                end = Offset(w, h),
-            )
-            !isNight && emphasized -> Brush.linearGradient(
-                0f to Color.White.copy(alpha = 0.64f),
-                0.50f to Color(0xFFCBD5E1).copy(alpha = 0.24f),
-                1f to Color.White.copy(alpha = 0.48f),
-                start = Offset.Zero,
-                end = Offset(w, h),
-            )
-            isNight && !emphasized -> Brush.linearGradient(
-                0f to Color.White.copy(alpha = 0.56f),
-                0.50f to Color(0xFFCBD5E1).copy(alpha = 0.22f),
-                1f to Color.White.copy(alpha = 0.42f),
-                start = Offset.Zero,
-                end = Offset(w, h),
-            )
-            else -> Brush.linearGradient(
-                0f to Color.White.copy(alpha = 0.80f),
-                0.50f to Color(0xFFCBD5E1).copy(alpha = 0.32f),
-                1f to Color.White.copy(alpha = 0.60f),
-                start = Offset.Zero,
-                end = Offset(w, h),
-            )
-        }
-
-        onDrawWithContent {
-            clipPath(clipBoundary) {
-                if (emphasizedFillBrush != null) {
-                    drawRect(brush = emphasizedFillBrush)
-                }
-                val pressAlpha = pressHighlightAlphaState.value
-                if (pressAlpha > 0.005f) {
-                    drawRect(color = pressOverlayColor.copy(alpha = pressOverlayColor.alpha * pressAlpha))
-                }
-                if (domeWidth > 0f) {
-                    drawRoundRect(
-                        brush = domeBrush,
-                        topLeft = Offset(domeInsetX, domeTop),
-                        size = Size(domeWidth, domeH),
-                        cornerRadius = domeCorner,
-                    )
-                }
-            }
-            drawContent()
-            clipPath(clipBoundary) {
-                drawOutline(outline = outline, brush = meniscusBrush, style = meniscusStroke)
-                drawOutline(outline = outline, brush = rimBrush, style = rimStroke)
-                if (focusStroke != null) {
-                    drawOutline(outline = outline, color = focusRingColor, style = focusStroke)
+    val focusModifier = if (focused && enabled) {
+        Modifier.drawWithCache {
+            val outline = ContinuousCapsuleShape.createOutline(size, layoutDirection, this)
+            val clipBoundary = outline.toClipPath()
+            val stroke = Stroke(width = 1.75.dp.toPx() * 2f)
+            onDrawWithContent {
+                drawContent()
+                clipPath(clipBoundary) {
+                    drawOutline(outline = outline, color = focusRingColor, style = stroke)
                 }
             }
         }
+    } else {
+        Modifier
     }
 
     Row(
         modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
-            .liquidGlass(
-                shape = ContinuousCapsuleShape,
-                backdrop = backdrop,
-                tier = tier,
-                spec = spec,
-                forceDarkGlass = forceDarkGlass,
-                layerBlock = layerBlock,
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .liquidTouchFeedback(
+                enabled = enabled,
+                expandScale = 1.05f,
+                interactionSource = interactionSource,
             )
-            .then(capsuleOpticsModifier)
+            .then(surfaceModifier)
+            .then(focusModifier)
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .clickable(
                 enabled = enabled,
@@ -722,7 +773,7 @@ fun LiquidCapsuleButton(
             color = contentColor,
             style = MaterialTheme.typography.labelLarge.copy(
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
+                fontSize = 13.5.sp,
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

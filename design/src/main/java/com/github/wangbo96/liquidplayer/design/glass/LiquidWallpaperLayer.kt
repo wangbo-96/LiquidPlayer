@@ -56,12 +56,12 @@ private fun DefaultLiquidWallpaper(
     isNight: Boolean,
     frostedForTextPage: Boolean,
 ) {
-    // 日夜纯净流光渐变底图（浅色冰晶雾白 / 暗夜深邃墨蓝）
+    // 日夜纯净流光渐变底图（浅色冰晶 #F2F5F9 / 深色暗晶 #090C12）
     val paletteColors = remember(isNight) {
         if (isNight) {
-            listOf(Color(0xFF101520), Color(0xFF182030), Color(0xFF0A0D13))
+            listOf(Color(0xFF0B0F17), Color(0xFF111826), Color(0xFF080B10))
         } else {
-            listOf(Color(0xFFE3EAF4), Color(0xFFF5F8FC), Color(0xFFDAE2EE))
+            listOf(Color(0xFFEDF2F8), Color(0xFFF6F9FC), Color(0xFFE6EEF7))
         }
     }
     val topGlowColor = remember(isNight) {

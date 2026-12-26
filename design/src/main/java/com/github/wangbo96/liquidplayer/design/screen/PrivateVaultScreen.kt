@@ -2,14 +2,21 @@ package com.github.wangbo96.liquidplayer.design.screen
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,42 +33,29 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.Backspace
-import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Add
-import com.github.wangbo96.liquidplayer.design.icons.rounded.CameraAlt
-import com.github.wangbo96.liquidplayer.design.icons.rounded.Checklist
-import com.github.wangbo96.liquidplayer.design.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import com.github.wangbo96.liquidplayer.design.icons.rounded.CreateNewFolder
-import com.github.wangbo96.liquidplayer.design.icons.rounded.DeleteOutline
-import com.github.wangbo96.liquidplayer.design.icons.rounded.Download
-import com.github.wangbo96.liquidplayer.design.icons.rounded.DriveFileRenameOutline
-import com.github.wangbo96.liquidplayer.design.icons.rounded.Fingerprint
-import com.github.wangbo96.liquidplayer.design.icons.rounded.Folder
-import com.github.wangbo96.liquidplayer.design.icons.rounded.FolderOpen
-import com.github.wangbo96.liquidplayer.design.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
-import com.github.wangbo96.liquidplayer.design.icons.rounded.SelectAll
-import com.github.wangbo96.liquidplayer.design.icons.rounded.SubdirectoryArrowRight
-import com.github.wangbo96.liquidplayer.design.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,45 +66,77 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import com.github.wangbo96.liquidplayer.design.components.LightweightGlassCard
+import com.github.wangbo96.liquidplayer.design.components.InsetGroupedSectionCard
 import com.github.wangbo96.liquidplayer.design.components.LiquidAlertResult
 import com.github.wangbo96.liquidplayer.design.components.LiquidCapsuleButton
-import com.github.wangbo96.liquidplayer.design.components.LiquidGlassCard
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassCheckbox
-import com.github.wangbo96.liquidplayer.design.components.LiquidGlassCircleActionButton
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassDivider
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassPillBadge
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassProgressBar
 import com.github.wangbo96.liquidplayer.design.components.LiquidIconButton
+import com.github.wangbo96.liquidplayer.design.components.LiquidLargeTitleTopBar
 import com.github.wangbo96.liquidplayer.design.components.LiquidModalHost
+import com.github.wangbo96.liquidplayer.design.components.LiquidSelectionActionBar
 import com.github.wangbo96.liquidplayer.design.components.LiquidTextInputResult
-import com.github.wangbo96.liquidplayer.design.components.LiquidTopBar
 import com.github.wangbo96.liquidplayer.design.components.LocalLiquidModalHostState
+import com.github.wangbo96.liquidplayer.design.components.SelectionActionBarDivider
+import com.github.wangbo96.liquidplayer.design.components.SelectionActionBarItem
 import com.github.wangbo96.liquidplayer.design.components.lazyListDragSelect
 import com.github.wangbo96.liquidplayer.design.components.liquidPressHighlight
 import com.github.wangbo96.liquidplayer.design.components.rememberLiquidModalHostState
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
 import com.github.wangbo96.liquidplayer.design.glass.LiquidBackdropContainer
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
+import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.LiquidScrollEdgeEffect
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
+import com.github.wangbo96.liquidplayer.design.glass.liquidProximityRimGlow
+import com.github.wangbo96.liquidplayer.design.glass.liquidTouchFeedback
+import com.github.wangbo96.liquidplayer.design.glass.thinOverlayFill
+import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.Backspace
+import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.DriveFileMove
+import com.github.wangbo96.liquidplayer.design.icons.rounded.CameraAlt
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Checklist
+import com.github.wangbo96.liquidplayer.design.icons.rounded.ChevronRight
+import com.github.wangbo96.liquidplayer.design.icons.rounded.CreateNewFolder
+import com.github.wangbo96.liquidplayer.design.icons.rounded.DeleteOutline
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Download
+import com.github.wangbo96.liquidplayer.design.icons.rounded.DriveFileRenameOutline
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Fingerprint
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Folder
+import com.github.wangbo96.liquidplayer.design.icons.rounded.FolderOpen
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Key
+import com.github.wangbo96.liquidplayer.design.icons.rounded.SelectAll
+import com.github.wangbo96.liquidplayer.design.icons.rounded.SubdirectoryArrowRight
+import com.github.wangbo96.liquidplayer.design.icons.rounded.WarningAmber
 import com.github.wangbo96.liquidplayer.design.model.VaultFolderUi
 import com.github.wangbo96.liquidplayer.design.model.VaultVideoUi
 import com.github.wangbo96.liquidplayer.design.model.formatFileSize
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalContentBackdrop
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
+import com.github.wangbo96.liquidplayer.design.theme.LocalIsNight
+import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidAccessibility
 import com.github.wangbo96.liquidplayer.design.theme.LocalWallBackdrop
 import com.github.wangbo96.liquidplayer.design.theme.liquidText
 import com.kyant.backdrop.Backdrop
@@ -200,10 +226,10 @@ data class PrivateVaultCallbacks(
 )
 
 /**
- * 私密视频保险箱完整液态玻璃页面（所在 Activity 须挂载 `FLAG_SECURE`）：
- * - 支持首次设置 4 位 PIN、输入满 4 位自动校验解锁、修改 PIN 与指纹/面容快捷解锁按钮；
- * - 解锁后支持创建多级文件夹、面包屑导航、重命名/移动/删除文件夹、移动视频至文件夹，
- *   并在根目录顶部展示可永久关闭的防卸载丢失提示条，同时支持多选一键批量解密导回相册与彻底删除。
+ * 私密视频保险箱 iOS 26 空间液态玻璃页面（所在 Activity 强制挂载 `FLAG_SECURE`）：
+ * - PIN 鉴权页采用 `RegularThin` 真实折射数字玻璃球配 `1.06x` 流体按压膨胀与指尖追光；
+ * - 解锁后采用 [LiquidLargeTitleTopBar] + [LiquidScrollEdgeEffect]、纯净无框海报画布与 [InsetGroupedSectionCard] 防卸载说明卡；
+ * - 不可逆彻底删除确认全面接入 `#FF453A` `destructiveConfirm = true` 警示着色玻璃。
  */
 @Composable
 fun PrivateVaultScreen(
@@ -213,7 +239,7 @@ fun PrivateVaultScreen(
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)? = null,
 ) {
     val modalHostState = rememberLiquidModalHostState()
-    androidx.compose.runtime.CompositionLocalProvider(
+    CompositionLocalProvider(
         LocalLiquidModalHostState provides modalHostState,
     ) {
         LiquidBackdropContainer(
@@ -249,6 +275,8 @@ private fun VaultPinAuthContent(
     val colors = LiquidPlayerTheme.colors
     val haptic = LocalHapticFeedback.current
     val backdrop = LocalWallBackdrop.current
+    val density = LocalDensity.current
+    val statusBarTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
     val latestCallbacks by rememberUpdatedState(callbacks)
 
     // 0: 首次输入 / 校验输入；1: 确认新 PIN（设置模式）或输入新 PIN（修改模式）；2: 确认新 PIN（修改模式）
@@ -408,8 +436,9 @@ private fun VaultPinAuthContent(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LiquidTopBar(
+        LiquidLargeTitleTopBar(
             title = liquidText("私密保险箱", "Private Vault"),
+            collapseFraction = 1f,
             onBackClick = callbacks.onBackClick,
             backdrop = backdrop,
             modifier = Modifier.align(Alignment.TopCenter),
@@ -420,7 +449,7 @@ private fun VaultPinAuthContent(
                 .fillMaxSize()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
-                .padding(top = 112.dp, bottom = 24.dp),
+                .padding(top = statusBarTopDp + 76.dp, bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -432,13 +461,14 @@ private fun VaultPinAuthContent(
                             shape = CircleShape,
                             backdrop = backdrop,
                             spec = LiquidGlassSpecs.FloatingButton,
+                            variant = LiquidGlassVariant.RegularThin,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = null,
-                        tint = colors.primary,
+                        tint = LiquidGlassVariant.Tinted.IceBlue,
                         modifier = Modifier.size(26.dp),
                     )
                 }
@@ -459,17 +489,23 @@ private fun VaultPinAuthContent(
                 Spacer(modifier = Modifier.height(22.dp))
 
                 // 固定 4 位 PIN 圆点指示条
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     for (i in 0 until VAULT_PIN_LENGTH) {
                         val filled = i < pinInput.length
+                        val dotColor = if (filled) LiquidGlassVariant.Tinted.IceBlue else Color.Transparent
+                        val borderColor = if (filled) {
+                            LiquidGlassVariant.Tinted.IceBlue
+                        } else {
+                            colors.textSecondary.copy(alpha = 0.45f)
+                        }
                         Box(
                             modifier = Modifier
                                 .size(14.dp)
                                 .clip(CircleShape)
-                                .background(if (filled) colors.primary else Color.Transparent)
+                                .background(dotColor)
                                 .border(
                                     width = 1.5.dp,
-                                    color = if (filled) colors.primary else colors.textSecondary.copy(alpha = 0.5f),
+                                    color = borderColor,
                                     shape = CircleShape,
                                 ),
                         )
@@ -481,7 +517,7 @@ private fun VaultPinAuthContent(
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = displayError,
-                        color = colors.error,
+                        color = LiquidGlassVariant.Tinted.DangerRed,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,
@@ -489,10 +525,45 @@ private fun VaultPinAuthContent(
                 }
             }
 
-            // 数字液态玻璃键盘 + 生物识别按钮
+            // RegularThin 流体触控追光数字圆键 + 跨按键边缘临近高光漫射（02:03）
+            var keypadRootOrigin by remember { mutableStateOf(Offset.Zero) }
+            var activePinTouchRoot by remember { mutableStateOf<Offset?>(null) }
+            val showBiometricOrb = state.mode == VaultScreenMode.VerifyPin &&
+                state.biometricAvailable &&
+                state.biometricEnabled
+
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.widthIn(max = 310.dp),
+                modifier = Modifier
+                    .widthIn(max = 316.dp)
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            keypadRootOrigin = coords.positionInRoot()
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial,
+                            )
+                            activePinTouchRoot = keypadRootOrigin + down.position
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val activePointer = event.changes.firstOrNull {
+                                        it.id == down.id && it.pressed
+                                    } ?: event.changes.firstOrNull { it.pressed }
+                                    if (activePointer == null) {
+                                        break
+                                    }
+                                    activePinTouchRoot = keypadRootOrigin + activePointer.position
+                                }
+                            } finally {
+                                activePinTouchRoot = null
+                            }
+                        }
+                    },
             ) {
                 val rows = listOf(
                     listOf("1", "2", "3"),
@@ -501,57 +572,59 @@ private fun VaultPinAuthContent(
                 )
                 rows.forEach { rowDigits ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
                         rowDigits.forEach { digit ->
                             PinKeyButton(
                                 text = digit,
+                                enabled = !isInputLocked,
                                 backdrop = backdrop,
+                                activeTouchRootOffset = activePinTouchRoot,
                                 onClick = { appendDigit(digit) },
                             )
                         }
                     }
                 }
 
-                // 末行：左占位 / 0 / 退格（输满 4 位自动校验，无需确认按钮）
+                // 末行：生物识别圆球（或占位） / 0 / 退格圆球（全圆球共享跨按键临近边缘照亮）
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Spacer(modifier = Modifier.size(66.dp))
+                    if (showBiometricOrb) {
+                        PinActionOrbButton(
+                            icon = Icons.Rounded.Fingerprint,
+                            contentDescription = liquidText("使用指纹 / 面容解锁", "Unlock with Biometrics"),
+                            enabled = !isInputLocked,
+                            backdrop = backdrop,
+                            activeTouchRootOffset = activePinTouchRoot,
+                            tint = LiquidGlassVariant.Tinted.IceBlue,
+                            onClick = callbacks.onRequestBiometricUnlock,
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.size(70.dp))
+                    }
                     PinKeyButton(
                         text = "0",
+                        enabled = !isInputLocked,
                         backdrop = backdrop,
+                        activeTouchRootOffset = activePinTouchRoot,
                         onClick = { appendDigit("0") },
                     )
-                    LiquidIconButton(
+                    PinActionOrbButton(
                         icon = Icons.AutoMirrored.Rounded.Backspace,
                         contentDescription = liquidText("删除一位", "Backspace"),
+                        enabled = !isInputLocked && pinInput.isNotEmpty(),
+                        backdrop = backdrop,
+                        activeTouchRootOffset = activePinTouchRoot,
                         onClick = {
                             if (!isInputLocked && pinInput.isNotEmpty()) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 pinInput = pinInput.dropLast(1)
                             }
                         },
-                        enabled = !isInputLocked && pinInput.isNotEmpty(),
-                        size = 66.dp,
-                        iconSize = 24.dp,
-                        backdrop = backdrop,
-                        spec = LiquidGlassSpecs.FloatingButton,
-                    )
-                }
-
-                if (state.mode == VaultScreenMode.VerifyPin && state.biometricAvailable && state.biometricEnabled) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    LiquidCapsuleButton(
-                        text = liquidText("使用指纹 / 面容解锁", "Unlock with Biometrics"),
-                        icon = Icons.Rounded.Fingerprint,
-                        onClick = callbacks.onRequestBiometricUnlock,
-                        enabled = !isInputLocked,
-                        emphasized = false,
-                        backdrop = backdrop,
                     )
                 }
             }
@@ -562,21 +635,39 @@ private fun VaultPinAuthContent(
 @Composable
 private fun PinKeyButton(
     text: String,
+    enabled: Boolean,
     backdrop: Backdrop,
+    activeTouchRootOffset: Offset?,
     onClick: () -> Unit,
 ) {
     val colors = LiquidPlayerTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .size(66.dp)
+            .size(70.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
+            .liquidTouchFeedback(
+                enabled = enabled,
+                expandScale = 1.06f,
+                interactionSource = interactionSource,
+            )
             .liquidGlass(
                 shape = CircleShape,
                 backdrop = backdrop,
                 spec = LiquidGlassSpecs.FloatingButton,
+                variant = LiquidGlassVariant.RegularThin,
+            )
+            .liquidProximityRimGlow(
+                globalTouchRootOffset = activeTouchRootOffset,
+                shape = CircleShape,
+                radius = 122.dp,
+                maxAlpha = 0.84f,
             )
             .clip(CircleShape)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
             ),
@@ -585,8 +676,62 @@ private fun PinKeyButton(
         Text(
             text = text,
             color = colors.textPrimary,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = TextStyle(
+                fontSize = 25.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
+            ),
+        )
+    }
+}
+
+@Composable
+private fun PinActionOrbButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    backdrop: Backdrop,
+    activeTouchRootOffset: Offset?,
+    onClick: () -> Unit,
+    tint: Color = LiquidPlayerTheme.colors.textPrimary,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(70.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
+            .liquidTouchFeedback(
+                enabled = enabled,
+                expandScale = 1.06f,
+                interactionSource = interactionSource,
+            )
+            .liquidGlass(
+                shape = CircleShape,
+                backdrop = backdrop,
+                spec = LiquidGlassSpecs.FloatingButton,
+                variant = LiquidGlassVariant.RegularThin,
+            )
+            .liquidProximityRimGlow(
+                globalTouchRootOffset = activeTouchRootOffset,
+                shape = CircleShape,
+                radius = 122.dp,
+                maxAlpha = 0.84f,
+            )
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(24.dp),
         )
     }
 }
@@ -598,11 +743,14 @@ private fun UnlockedVaultLibraryContent(
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
 ) {
     val colors = LiquidPlayerTheme.colors
+    val isNight = LocalIsNight.current
+    val reduceMotion = LocalLiquidAccessibility.current.reduceMotion
     val modalHost = LocalLiquidModalHostState.current
     val coroutineScope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val statusBarTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
     val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+    val collapseRangePx = with(density) { 56.dp.toPx() }.coerceAtLeast(1f)
     val isChinese = liquidText("zh", "en") == "zh"
 
     val selectedIds = remember { mutableStateListOf<String>() }
@@ -657,7 +805,6 @@ private fun UnlockedVaultLibraryContent(
     fun toggleSelect(videoId: String) {
         if (videoId in selectedIds) {
             selectedIds.remove(videoId)
-            if (selectedIds.isEmpty()) selectionMode = false
         } else {
             selectedIds.add(videoId)
         }
@@ -815,6 +962,7 @@ private fun UnlockedVaultLibraryContent(
                     message = "确认删除空文件夹「${folder.name}」？",
                     confirmLabel = "删除",
                     dismissLabel = "取消",
+                    destructiveConfirm = true,
                 )
                 if (res == LiquidAlertResult.Confirmed) {
                     callbacks.onDeleteFolderKeepVideos(folder)
@@ -855,7 +1003,7 @@ private fun UnlockedVaultLibraryContent(
                 label = liquidText("连同内部视频彻底删除", "Delete Folder & All Videos"),
                 subtitle = liquidText(
                     "将永久删除该目录及子目录内的全部私密视频，无法恢复",
-                    "Permanently erase all encrypted videos inside",
+                    "Permanently erase all private videos inside",
                 ),
                 danger = true,
                 onClick = {
@@ -866,6 +1014,7 @@ private fun UnlockedVaultLibraryContent(
                             message = "即将永久删除文件夹「${folder.name}」及其中的 ${folder.totalVideoCount} 个私密视频，删除后无法恢复。",
                             confirmLabel = "彻底删除",
                             dismissLabel = "取消",
+                            destructiveConfirm = true,
                         )
                         if (confirm == LiquidAlertResult.Confirmed) {
                             callbacks.onDeleteFolderWithContents(folder)
@@ -1023,6 +1172,7 @@ private fun UnlockedVaultLibraryContent(
                             message = "将永久物理擦除「${video.displayName}」，无法恢复。",
                             confirmLabel = "彻底删除",
                             dismissLabel = "取消",
+                            destructiveConfirm = true,
                         )
                         if (confirm == LiquidAlertResult.Confirmed) {
                             callbacks.onDeleteSelectedVideos(listOf(video))
@@ -1037,7 +1187,11 @@ private fun UnlockedVaultLibraryContent(
         selectionMode -> if (selectedIds.isEmpty()) {
             liquidText("沿左侧复选框滑动或长按拖动可连选", "Slide checkboxes or hold & drag to multi-select")
         } else {
-            null
+            val totalBytes = selectedVideos.sumOf { it.sizeBytes }
+            liquidText(
+                "共 ${state.videos.size} 项 · ${formatFileSize(totalBytes)}",
+                "${state.videos.size} total · ${formatFileSize(totalBytes)}",
+            )
         }
         inSubFolder -> {
             val folderCount = state.folders.size
@@ -1069,8 +1223,16 @@ private fun UnlockedVaultLibraryContent(
     }
 
     val vaultListState = rememberLazyListState()
+    val scrollCollapseFraction by remember(vaultListState, collapseRangePx) {
+        derivedStateOf {
+            vaultListState.scrollCollapseFraction(collapseRangePx)
+        }
+    }
+    val effectiveCollapseFraction = if (selectionMode) 1f else scrollCollapseFraction
+
     val vaultVideoKeys = remember(state.videos) { state.videos.map { it.id } }
-    val bottomListPad = if (selectionMode) navBarBottomDp + 104.dp else navBarBottomDp + 36.dp
+    val topContentPad = statusBarTopDp + 72.dp
+    val bottomListPad = if (selectionMode) navBarBottomDp + 100.dp else navBarBottomDp + 36.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -1078,10 +1240,9 @@ private fun UnlockedVaultLibraryContent(
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = 104.dp,
+                top = topContentPad,
                 bottom = bottomListPad,
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (listBackdrop != null) Modifier.layerBackdrop(listBackdrop) else Modifier)
@@ -1093,83 +1254,87 @@ private fun UnlockedVaultLibraryContent(
                     onEnterSelectionMode = {
                         if (!selectionMode) selectionMode = true
                     },
+                    onExitSelectionMode = ::exitSelectionMode,
                     onSelectionChange = ::replaceSelection,
-                    topAutoScrollThreshold = 140.dp,
+                    topAutoScrollThreshold = topContentPad + 36.dp,
                     bottomAutoScrollThreshold = bottomListPad + 36.dp,
                 ),
         ) {
-            // 根目录展示醒目防卸载丢失警告提示条（用户点击右上角关闭后不再提醒）
+            // 根目录纯净分组防卸载丢失提示条（InsetGroupedSectionCard，点击右上角关闭后不再提醒）
             if (!inSubFolder && state.showStorageNotice) {
                 item(key = "vault_uninstall_warning") {
-                    LiquidGlassCard(
+                    InsetGroupedSectionCard(
                         shape = ContinuousRoundedCornerShape(18.dp),
-                        spec = LiquidGlassSpecs.Card.copy(
-                            tintOverlay = colors.warning.copy(alpha = 0.14f),
-                        ),
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
+                                .background(colors.warning.copy(alpha = if (isNight) 0.08f else 0.06f)),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = colors.warning,
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier
-                                    .size(22.dp)
-                                    .padding(top = 1.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (state.isUsingExternalPrivateFolder) {
-                                        liquidText("私密文件夹存储说明", "Private Folder Storage")
-                                    } else {
-                                        liquidText("安全存储提醒（当前为应用目录回退）", "Important: App Storage Fallback")
-                                    },
-                                    color = colors.textPrimary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    // 右侧为关闭按钮预留空间，避免标题与关闭图标重叠
-                                    modifier = Modifier.padding(end = 28.dp),
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = colors.warning,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .padding(top = 1.dp),
                                 )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = if (state.isUsingExternalPrivateFolder) {
-                                        liquidText(
-                                            "隐藏视频直接移动至 .LiquidPlayer/.privateFolder/（无后缀时间戳命名，不加密；旧版密文仍兼容播放），卸载应用不会丢失。移出时将统一移至 Movies/LiquidPlayer/。",
-                                            "Videos are moved to .LiquidPlayer/.privateFolder/ as extensionless timestamps (unencrypted; legacy encrypted files remain readable) and survive uninstall. Moving out restores them to Movies/LiquidPlayer/.",
-                                        )
-                                    } else {
-                                        liquidText(
-                                            "未授予“所有文件访问权限”，当前视频暂存于应用目录（不加密），卸载应用会同步删除。授权后将直接瞬移至 .LiquidPlayer/.privateFolder/ 且卸载不丢失。",
-                                            "Without All Files Access, videos are copied into app storage (unencrypted) and will be deleted on uninstall. Grant access to store them in .LiquidPlayer/.privateFolder/.",
-                                        )
-                                    },
-                                    color = colors.textSecondary,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (state.isUsingExternalPrivateFolder) {
+                                            liquidText("私密文件夹存储说明", "Private Folder Storage")
+                                        } else {
+                                            liquidText("安全存储提醒（当前为应用目录回退）", "Important: App Storage Fallback")
+                                        },
+                                        color = colors.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(end = 28.dp),
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = if (state.isUsingExternalPrivateFolder) {
+                                            liquidText(
+                                                "隐藏视频直接移动至 .LiquidPlayer/.privateFolder/（无后缀时间戳命名，不加密；旧版密文仍兼容播放），卸载应用不会丢失。移出时将统一移至 Movies/LiquidPlayer/。",
+                                                "Videos are moved to .LiquidPlayer/.privateFolder/ as extensionless timestamps (unencrypted; legacy encrypted files remain readable) and survive uninstall. Moving out restores them to Movies/LiquidPlayer/.",
+                                            )
+                                        } else {
+                                            liquidText(
+                                                "未授予“所有文件访问权限”，当前视频暂存于应用目录（不加密），卸载应用会同步删除。授权后将直接瞬移至 .LiquidPlayer/.privateFolder/ 且卸载不丢失。",
+                                                "Without All Files Access, videos are copied into app storage (unencrypted) and will be deleted on uninstall. Grant access to store them in .LiquidPlayer/.privateFolder/.",
+                                            )
+                                        },
+                                        color = colors.textSecondary,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                    )
+                                }
                             }
-                        }
 
-                        LiquidIconButton(
-                            icon = Icons.Rounded.Close,
-                            contentDescription = liquidText("关闭提示，不再提醒", "Dismiss reminder"),
-                            onClick = callbacks.onDismissStorageNotice,
-                            size = 30.dp,
-                            touchMinSize = 40.dp,
-                            iconSize = 18.dp,
-                            tint = colors.textSecondary,
-                            useGlassBackground = false,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 2.dp, end = 2.dp),
-                        )
+                            LiquidIconButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = liquidText("关闭提示，不再提醒", "Dismiss reminder"),
+                                onClick = callbacks.onDismissStorageNotice,
+                                size = 30.dp,
+                                touchMinSize = 40.dp,
+                                iconSize = 18.dp,
+                                tint = colors.textSecondary,
+                                useGlassBackground = false,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 2.dp, end = 2.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1180,7 +1345,9 @@ private fun UnlockedVaultLibraryContent(
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp),
                     ) {
                         item {
                             LiquidGlassPillBadge(
@@ -1201,7 +1368,7 @@ private fun UnlockedVaultLibraryContent(
                                 LiquidGlassPillBadge(
                                     text = folderName,
                                     tintColor = if (folderId == state.currentFolderId) {
-                                        colors.primary
+                                        LiquidGlassVariant.Tinted.IceBlue
                                     } else {
                                         Color.Unspecified
                                     },
@@ -1219,10 +1386,12 @@ private fun UnlockedVaultLibraryContent(
 
             if (state.isBusy) {
                 item(key = "vault_busy") {
-                    LightweightGlassCard(
+                    InsetGroupedSectionCard(
                         shape = ContinuousRoundedCornerShape(16.dp),
                         contentPadding = PaddingValues(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
@@ -1241,7 +1410,9 @@ private fun UnlockedVaultLibraryContent(
             if (state.folders.isEmpty() && state.videos.isEmpty() && !state.isBusy) {
                 item(key = "vault_empty") {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(top = 44.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 44.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
@@ -1286,6 +1457,8 @@ private fun UnlockedVaultLibraryContent(
                                 icon = Icons.Rounded.Add,
                                 onClick = ::triggerAddVideos,
                                 emphasized = true,
+                                tintVariant = LiquidGlassVariant.Tinted(LiquidGlassVariant.Tinted.IceBlue),
+                                backdrop = wallBackdrop,
                             )
                             LiquidCapsuleButton(
                                 text = if (inSubFolder) {
@@ -1296,16 +1469,21 @@ private fun UnlockedVaultLibraryContent(
                                 icon = Icons.Rounded.CreateNewFolder,
                                 onClick = ::promptCreateFolder,
                                 emphasized = false,
+                                backdrop = wallBackdrop,
                             )
                         }
                     }
                 }
             } else {
                 if (state.folders.isNotEmpty()) {
-                    items(items = state.folders, key = { "vault_folder_${it.id}" }) { folder ->
+                    itemsIndexed(
+                        items = state.folders,
+                        key = { _, folder -> "vault_folder_${folder.id}" },
+                    ) { index, folder ->
                         VaultFolderRowCard(
                             folder = folder,
                             selectionMode = selectionMode,
+                            showBottomDivider = index < state.folders.lastIndex || state.videos.isNotEmpty(),
                             thumbnailContent = thumbnailContent,
                             onClick = {
                                 if (!selectionMode) {
@@ -1321,12 +1499,17 @@ private fun UnlockedVaultLibraryContent(
                     }
                 }
 
-                items(items = state.videos, key = { it.id }) { video ->
+                itemsIndexed(
+                    items = state.videos,
+                    key = { _, video -> video.id },
+                ) { index, video ->
                     val isSelected = video.id in selectedIdSet
-                    LightweightGlassCard(
-                        shape = ContinuousRoundedCornerShape(18.dp),
+                    VaultVideoRowCard(
+                        video = video,
+                        selectionMode = selectionMode,
                         selected = isSelected,
-                        contentPadding = PaddingValues(10.dp),
+                        showBottomDivider = index < state.videos.lastIndex,
+                        thumbnailContent = thumbnailContent,
                         onClick = {
                             if (selectionMode) {
                                 toggleSelect(video.id)
@@ -1334,80 +1517,29 @@ private fun UnlockedVaultLibraryContent(
                                 callbacks.onPlayVaultVideo(video, state.videos)
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (selectionMode) {
-                                LiquidGlassCheckbox(
-                                    checked = isSelected,
-                                    onCheckedChange = { toggleSelect(video.id) },
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                            }
-                            VideoThumbnailBox(
-                                uri = video.thumbnailUri ?: video.thumbnailPath,
-                                durationMs = video.durationMs,
-                                progressFraction = 0f,
-                                thumbnailContent = thumbnailContent,
-                                modifier = Modifier
-                                    .width(104.dp)
-                                    .aspectRatio(16f / 9f),
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = video.displayName,
-                                    color = colors.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = buildString {
-                                        append(formatFileSize(video.sizeBytes))
-                                        if (video.originalRelativePath.isNotBlank()) {
-                                            append(" · ")
-                                            append(video.originalRelativePath)
-                                        }
-                                    },
-                                    color = colors.textSecondary,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (!selectionMode) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                LiquidGlassCircleActionButton(
-                                    onClick = { openVideoActionsSheet(video) },
-                                    size = 34.dp,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = liquidText("视频选项", "Video Options"),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                        onToggleSelect = { toggleSelect(video.id) },
+                        onMoreClick = { openVideoActionsSheet(video) },
+                    )
                 }
             }
         }
 
-        // 顶部悬浮液态顶栏
-        LiquidTopBar(
+        // 顶部渐进边缘羽化层 + 呼吸感大标题顶栏
+        LiquidScrollEdgeEffect(
+            scrollFraction = scrollCollapseFraction,
+            backdrop = chromeBackdrop,
+            height = statusBarTopDp + 64.dp,
+            isTop = true,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+        LiquidLargeTitleTopBar(
             title = when {
                 selectionMode -> liquidText("已选择 ${selectedVideos.size} 项", "${selectedVideos.size} Selected")
                 inSubFolder -> state.currentFolderName ?: liquidText("文件夹", "Folder")
                 else -> liquidText("私密保险箱", "Private Vault")
             },
             subtitle = topSubtitle,
+            collapseFraction = effectiveCollapseFraction,
             onBackClick = {
                 when {
                     selectionMode -> exitSelectionMode()
@@ -1484,17 +1616,35 @@ private fun UnlockedVaultLibraryContent(
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
-        // 底部悬浮多选批量操作胶囊（移动 / 移出 / 删除，样式与主界面多选面板保持一致）
+        // 底部悬浮多选批量操作胶囊（移动 / 移出 / #FF453A 彻底删除）
+        val batchEnter = remember(reduceMotion) {
+            if (reduceMotion) {
+                fadeIn(animationSpec = tween(140))
+            } else {
+                fadeIn(animationSpec = tween(180)) +
+                    scaleIn(
+                        initialScale = 0.94f,
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f),
+                    )
+            }
+        }
+        val batchExit = remember(reduceMotion) {
+            if (reduceMotion) {
+                fadeOut(animationSpec = tween(120))
+            } else {
+                fadeOut(animationSpec = tween(140)) +
+                    scaleOut(targetScale = 0.94f, animationSpec = tween(140))
+            }
+        }
+
         AnimatedVisibility(
-            visible = selectionMode && selectedVideos.isNotEmpty(),
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+            visible = selectionMode,
+            enter = batchEnter,
+            exit = batchExit,
+            modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             VaultSelectionActionBar(
+                actionsEnabled = selectedVideos.isNotEmpty(),
                 backdrop = chromeBackdrop,
                 onMoveToFolder = {
                     val targets = selectedVideos
@@ -1518,6 +1668,7 @@ private fun UnlockedVaultLibraryContent(
                             message = "将永久删除选中的 ${targets.size} 个私密视频，无法恢复。",
                             confirmLabel = "彻底删除",
                             dismissLabel = "取消",
+                            destructiveConfirm = true,
                         )
                         if (res == LiquidAlertResult.Confirmed) {
                             callbacks.onDeleteSelectedVideos(targets)
@@ -1532,13 +1683,13 @@ private fun UnlockedVaultLibraryContent(
 
 @Composable
 private fun VaultSelectionActionBar(
+    actionsEnabled: Boolean,
     backdrop: Backdrop,
     onMoveToFolder: () -> Unit,
     onExportToGallery: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LiquidPlayerTheme.colors
     LiquidSelectionActionBar(
         backdrop = backdrop,
         modifier = modifier,
@@ -1546,19 +1697,23 @@ private fun VaultSelectionActionBar(
         SelectionActionBarItem(
             icon = Icons.AutoMirrored.Rounded.DriveFileMove,
             label = liquidText("移动", "Move"),
+            enabled = actionsEnabled,
             onClick = onMoveToFolder,
             modifier = Modifier.weight(1f),
         )
         SelectionActionBarItem(
             icon = Icons.Rounded.Download,
             label = liquidText("移出", "Move Out"),
+            enabled = actionsEnabled,
             onClick = onExportToGallery,
             modifier = Modifier.weight(1f),
         )
+        SelectionActionBarDivider()
         SelectionActionBarItem(
             icon = Icons.Rounded.DeleteOutline,
-            label = liquidText("删除", "Delete"),
-            tint = colors.error,
+            label = liquidText("彻底删除", "Delete"),
+            enabled = actionsEnabled,
+            danger = true,
             onClick = onDelete,
             modifier = Modifier.weight(1f),
         )
@@ -1566,30 +1721,145 @@ private fun VaultSelectionActionBar(
 }
 
 @Composable
+private fun VaultVideoRowCard(
+    video: VaultVideoUi,
+    selectionMode: Boolean,
+    selected: Boolean,
+    showBottomDivider: Boolean,
+    thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
+    onClick: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onMoreClick: () -> Unit,
+) {
+    val colors = LiquidPlayerTheme.colors
+    val isNight = LocalIsNight.current
+    val rowShape = remember { ContinuousRoundedCornerShape(14.dp) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val selectedBg = if (selected) {
+        LiquidGlassVariant.Tinted.IceBlue.copy(alpha = if (isNight) 0.16f else 0.09f)
+    } else {
+        Color.Transparent
+    }
+    val thumbWidth = if (selectionMode) 104.dp else 116.dp
+    val dividerStartIndent = if (selectionMode) {
+        36.dp + 6.dp + thumbWidth + 12.dp
+    } else {
+        thumbWidth + 12.dp
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(rowShape)
+                .background(selectedBg)
+                .liquidPressHighlight(interactionSource, rowShape)
+                .clickable(
+                    role = Role.Button,
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 4.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selectionMode) {
+                LiquidGlassCheckbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            VideoThumbnailBox(
+                uri = video.thumbnailUri ?: video.thumbnailPath,
+                durationMs = video.durationMs,
+                progressFraction = 0f,
+                cornerRadius = 12.dp,
+                thumbnailContent = thumbnailContent,
+                modifier = Modifier
+                    .width(thumbWidth)
+                    .aspectRatio(16f / 9f),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = video.displayName,
+                    color = colors.textPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 19.sp,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = buildString {
+                        append(formatFileSize(video.sizeBytes))
+                        if (video.originalRelativePath.isNotBlank()) {
+                            append(" · ")
+                            append(video.originalRelativePath)
+                        }
+                    },
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!selectionMode) {
+                Spacer(modifier = Modifier.width(4.dp))
+                BorderlessMoreActionButton(
+                    contentDescription = liquidText("视频选项", "Video Options"),
+                    onClick = onMoreClick,
+                )
+            }
+        }
+        if (showBottomDivider && !selected) {
+            InsetRowHairlineDivider(startIndent = dividerStartIndent + 4.dp)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun VaultFolderRowCard(
     folder: VaultFolderUi,
     selectionMode: Boolean,
+    showBottomDivider: Boolean,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
     onClick: () -> Unit,
     onMoreClick: () -> Unit,
 ) {
     val colors = LiquidPlayerTheme.colors
-    LightweightGlassCard(
-        shape = ContinuousRoundedCornerShape(18.dp),
-        contentPadding = PaddingValues(12.dp),
-        onClick = onClick,
-        onLongClick = onMoreClick,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val isNight = LocalIsNight.current
+    val rowShape = remember { ContinuousRoundedCornerShape(14.dp) }
+    val thumbShape = remember { ContinuousRoundedCornerShape(12.dp) }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(rowShape)
+                .liquidPressHighlight(interactionSource, rowShape)
+                .combinedClickable(
+                    enabled = !selectionMode,
+                    role = Role.Button,
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                    onLongClick = onMoreClick,
+                )
+                .padding(horizontal = 4.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(ContinuousRoundedCornerShape(14.dp))
-                    .background(colors.primaryContainer.copy(alpha = 0.55f)),
+                    .width(96.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(thumbShape)
+                    .background(colors.surfaceVariant)
+                    .posterInnerHairline(shape = thumbShape, isNight = isNight),
                 contentAlignment = Alignment.Center,
             ) {
                 if (!folder.coverThumbnailPath.isNullOrBlank()) {
@@ -1606,7 +1876,7 @@ private fun VaultFolderRowCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.28f)),
+                            .background(Color.Black.copy(alpha = 0.26f)),
                     )
                 }
                 Icon(
@@ -1615,9 +1885,9 @@ private fun VaultFolderRowCard(
                     tint = if (!folder.coverThumbnailPath.isNullOrBlank()) {
                         Color.White
                     } else {
-                        colors.onPrimaryContainer
+                        colors.textSecondary
                     },
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
@@ -1640,17 +1910,14 @@ private fun VaultFolderRowCard(
                 )
             }
             if (!selectionMode) {
-                LiquidGlassCircleActionButton(
+                BorderlessMoreActionButton(
+                    contentDescription = liquidText("文件夹选项", "Folder Options"),
                     onClick = onMoreClick,
-                    size = 34.dp,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = liquidText("文件夹选项", "Folder Options"),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                )
             }
+        }
+        if (showBottomDivider) {
+            InsetRowHairlineDivider(startIndent = 112.dp)
         }
     }
 }
@@ -1689,14 +1956,23 @@ private fun VaultSheetActionRow(
     danger: Boolean = false,
 ) {
     val colors = LiquidPlayerTheme.colors
-    val tint = if (danger) colors.error else colors.textPrimary
+    val tint = if (danger) LiquidGlassVariant.Tinted.DangerRed else colors.textPrimary
     val rowShape = ContinuousRoundedCornerShape(14.dp)
     val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val highlightModifier = if (pressed) {
+        Modifier.thinOverlayFill(
+            shape = rowShape,
+            pressed = true,
+            danger = danger,
+        )
+    } else {
+        Modifier.clip(rowShape)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(rowShape)
-            .liquidPressHighlight(interactionSource, rowShape)
+            .then(highlightModifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1744,11 +2020,16 @@ private fun VaultFolderDestinationRow(
     val indentDp = (10 + depth.coerceIn(0, 5) * 16).dp
     val rowShape = ContinuousRoundedCornerShape(14.dp)
     val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .thinOverlayFill(
+                shape = rowShape,
+                selected = isCurrentLocation,
+                pressed = pressed && !isCurrentLocation,
+            )
             .clip(rowShape)
-            .liquidPressHighlight(interactionSource, rowShape)
             .clickable(
                 enabled = !isCurrentLocation,
                 interactionSource = interactionSource,
@@ -1765,7 +2046,11 @@ private fun VaultFolderDestinationRow(
                 Icons.Rounded.Folder
             },
             contentDescription = null,
-            tint = if (isCurrentLocation) colors.textSecondary.copy(alpha = 0.6f) else colors.primary,
+            tint = if (isCurrentLocation) {
+                colors.textSecondary.copy(alpha = 0.6f)
+            } else {
+                LiquidGlassVariant.Tinted.IceBlue
+            },
             modifier = Modifier.size(19.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
@@ -1788,7 +2073,7 @@ private fun VaultFolderDestinationRow(
             Text(
                 text = "$videoCount",
                 color = colors.textSecondary,
-                fontSize = 12.sp,
+                style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
             )
         }
     }

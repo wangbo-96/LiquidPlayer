@@ -6,12 +6,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -20,21 +20,25 @@ import androidx.compose.ui.unit.sp
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousCapsuleShape
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.glass.LiquidDropletTrack
-import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
-import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
+import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
 import com.github.wangbo96.liquidplayer.design.glass.rememberLiquidDropletState
+import com.github.wangbo96.liquidplayer.design.glass.thinOverlayFill
 import com.github.wangbo96.liquidplayer.design.model.VideoSectionTab
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalContentBackdrop
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
 import com.github.wangbo96.liquidplayer.design.theme.LocalIsNight
+import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidAccessibility
 import com.github.wangbo96.liquidplayer.design.theme.liquidText
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.emptyBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 /**
- * 顶部液态玻璃分段胶囊切换条（通用等宽分段组件，内含三段贝塞尔液滴滑块与嵌套光学折射）：
- * - 支持点击切换与按住液滴横向拖动切换；
- * - 在 `FullRefraction` 档位下，液滴滑过文字时会对底部列表与标签产生实时折射和微色散。
+ * 通用等宽分段胶囊切换条：
+ * - [useThinOverlayTrack] 默认为 `true`（在弹窗、字幕样式面板、播放页共面抽屉内使用时采用极薄填充轨道，彻底杜绝 Glass-on-Glass）；
+ * - 若独立悬浮于页面画布上方，可将 [useThinOverlayTrack] 设为 `false` 启用 `RegularThin` 折射轨道。
  */
 @Composable
 fun LiquidSegmentedBar(
@@ -43,52 +47,73 @@ fun LiquidSegmentedBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     onReselect: ((Int) -> Unit)? = null,
-    height: Dp = 44.dp,
+    height: Dp = 42.dp,
     backdrop: Backdrop = LocalContentBackdrop.current,
     forceDarkGlass: Boolean = false,
+    useThinOverlayTrack: Boolean = true,
 ) {
     if (items.isEmpty()) return
 
     val colors = LiquidPlayerTheme.colors
     val isNight = forceDarkGlass || LocalIsNight.current
+    val a11y = LocalLiquidAccessibility.current
     val isGlassOff = LocalGlassRenderTier.current == GlassRenderTier.Off && !forceDarkGlass
 
     val activeTextColor = when {
         forceDarkGlass -> Color.White
         isGlassOff -> colors.onPrimaryContainer
-        isNight -> lerp(Color.White, colors.onPrimaryContainer, 0.28f)
+        isNight -> Color.White
         else -> colors.textPrimary
     }
     val inactiveTextColor = if (forceDarkGlass) {
         Color.White.copy(alpha = 0.65f)
     } else {
-        colors.textSecondary.copy(alpha = if (isNight) 0.72f else 0.68f)
+        colors.textSecondary.copy(alpha = if (isNight) 0.74f else 0.70f)
     }
 
-    val spec = remember(isNight) {
-        LiquidGlassSpecs.ClearLiquidControl.copy(
-            refractionHeight = 12.dp,
-            refractionAmount = 26.dp,
-            shadowRadius = 10.dp,
-            shadowAlpha = if (isNight) 0.14f else 0.06f,
-        )
-    }
     val dropletState = rememberLiquidDropletState(
         restInsetVertical = 3.5.dp,
         maxCornerRadius = (height / 2 - 3.5.dp).coerceAtLeast(12.dp),
     )
 
+    val context = LocalContext.current
+    val usesLensRefraction = !useThinOverlayTrack &&
+        !isGlassOff &&
+        LocalGlassRenderTier.current.resolve(context).usesLensRefraction
+    val segSurfaceBackdrop = if (usesLensRefraction) rememberLayerBackdrop() else null
+    val dropletBackdrop: Backdrop = when {
+        segSurfaceBackdrop != null && backdrop !== emptyBackdrop() ->
+            rememberCombinedBackdrop(backdrop, segSurfaceBackdrop)
+        segSurfaceBackdrop != null -> segSurfaceBackdrop
+        else -> backdrop
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(height)
-            .liquidGlass(
+            .height(height),
+    ) {
+        if (useThinOverlayTrack) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .thinOverlayFill(
+                        shape = ContinuousCapsuleShape,
+                        forceDarkGlass = forceDarkGlass,
+                    ),
+            )
+        } else {
+            SiblingFrostedNavBarBackground(
                 shape = ContinuousCapsuleShape,
                 backdrop = backdrop,
-                spec = spec,
+                surfaceBackdrop = segSurfaceBackdrop,
                 forceDarkGlass = forceDarkGlass,
-            ),
-    ) {
+                variant = if (forceDarkGlass) LiquidGlassVariant.Clear else LiquidGlassVariant.RegularThin,
+                swellFactor = if (a11y.reduceMotion) 0f else dropletState.beadFactor.coerceIn(0f, 1f),
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
         LiquidDropletTrack(
             itemCount = items.size,
             selectedIndex = selectedIndex.coerceIn(0, items.lastIndex),
@@ -98,12 +123,16 @@ fun LiquidSegmentedBar(
             state = dropletState,
             emphasized = false,
             horizontalPadding = 4.dp,
-            backdrop = backdrop,
-            enableNestedLensRefraction = !isGlassOff,
+            backdrop = dropletBackdrop,
+            enableNestedLensRefraction = !useThinOverlayTrack && !isGlassOff,
             itemContentDescriptions = { idx -> items[idx] },
         ) { index, proximity, swell ->
             val textColor = lerp(inactiveTextColor, activeTextColor, proximity)
-            val textScale = if (isGlassOff) 1f else 1f + proximity * (0.02f + 0.04f * swell)
+            val textScale = if (isGlassOff || a11y.reduceMotion) {
+                1f
+            } else {
+                1f + proximity * (0.02f + 0.04f * swell)
+            }
 
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -127,7 +156,7 @@ fun LiquidSegmentedBar(
 }
 
 /**
- * 【视频】页专属顶部分段胶囊切换条：「全部视频 / 文件夹 / 片单」。
+ * 兼容保留的分段组件（重构后一级视频分段已整合进底部分离式 `LiquidSplitFloatingBottomBar`）。
  */
 @Composable
 fun VideoSectionSegmentedBar(
@@ -151,5 +180,6 @@ fun VideoSectionSegmentedBar(
         },
         modifier = modifier,
         backdrop = backdrop,
+        useThinOverlayTrack = false,
     )
 }

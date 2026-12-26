@@ -313,6 +313,61 @@ class PlayerGestureController(
         )
     }
 
+    /**
+     * 按归一化偏移（相对于当前视口宽高）恢复指定视频记忆的缩放比例与画面位置。
+     * 恢复时自动将比例限制在合法区间，并依据当前视口尺寸夹紧平移边界，避免旋转屏幕后画面越界。
+     */
+    fun applyNormalizedTransform(
+        scale: Float,
+        normalizedOffsetX: Float,
+        normalizedOffsetY: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+    ) {
+        val clampedScale = scale.coerceIn(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
+        val nextTranslationX: Float
+        val nextTranslationY: Float
+        if (clampedScale <= 1.0f || viewportWidth <= 0f || viewportHeight <= 0f) {
+            nextTranslationX = 0f
+            nextTranslationY = 0f
+        } else {
+            val maxPanX = (viewportWidth * (clampedScale - 1.0f) * 0.5f).coerceAtLeast(0f)
+            val maxPanY = (viewportHeight * (clampedScale - 1.0f) * 0.5f).coerceAtLeast(0f)
+            nextTranslationX = (normalizedOffsetX * viewportWidth).coerceIn(-maxPanX, maxPanX)
+            nextTranslationY = (normalizedOffsetY * viewportHeight).coerceIn(-maxPanY, maxPanY)
+        }
+        val current = _state.value
+        _state.value = current.copy(
+            transform = current.transform.copy(
+                scale = clampedScale,
+                translationX = nextTranslationX,
+                translationY = nextTranslationY,
+            ),
+        )
+    }
+
+    /**
+     * 将当前缩放比例与平移像素导出为视口无关的归一化三元组 `(scale, offsetXRatio, offsetYRatio)`。
+     * 若当前视口尚未完成测量且画面处于放大状态，则返回 null 以避免覆盖已保存的偏移值。
+     */
+    fun exportNormalizedTransform(
+        viewportWidth: Float,
+        viewportHeight: Float,
+    ): Triple<Float, Float, Float>? {
+        val transform = _state.value.transform
+        val clampedScale = transform.scale.coerceIn(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
+        if (clampedScale <= 1.0f) {
+            return Triple(clampedScale, 0f, 0f)
+        }
+        if (viewportWidth <= 0f || viewportHeight <= 0f) {
+            return null
+        }
+        val maxOffsetRatio = ((clampedScale - 1.0f) * 0.5f).coerceAtLeast(0f)
+        val ratioX = (transform.translationX / viewportWidth).coerceIn(-maxOffsetRatio, maxOffsetRatio)
+        val ratioY = (transform.translationY / viewportHeight).coerceIn(-maxOffsetRatio, maxOffsetRatio)
+        return Triple(clampedScale, ratioX, ratioY)
+    }
+
     fun clearIndicator() {
         if (_state.value.indicator == GestureIndicator.None) {
             return

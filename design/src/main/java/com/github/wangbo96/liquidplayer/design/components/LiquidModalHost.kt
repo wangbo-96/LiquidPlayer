@@ -2,7 +2,11 @@ package com.github.wangbo96.liquidplayer.design.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -80,8 +84,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -97,14 +101,15 @@ import androidx.compose.ui.unit.sp
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpec
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
+import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalContentBackdrop
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
 import com.github.wangbo96.liquidplayer.design.theme.LocalIsNight
+import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidAccessibility
 import com.github.wangbo96.liquidplayer.design.theme.liquidText
 import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -143,14 +148,13 @@ sealed interface LiquidTextInputResult {
 data class LiquidProgressState(
     val title: String = "",
     val message: String = "",
-    /** `null` 表示不确定进度条；`0f..1f` 表示确定进度 */
     val progress: Float? = null,
     val cancellable: Boolean = false,
     val cancelLabel: String? = null,
 )
 
 /**
- * 树内液态玻璃模态浮层请求（挂载在根容器 Layer 3，可直接采样页面 Backdrop 呈现边缘折射）。
+ * 树内液态玻璃模态浮层请求（挂载在根容器 Layer 3，采样底层 Backdrop 呈现 RegularThick 柔散射与折射）。
  */
 sealed interface LiquidModalRequest {
     val id: Long
@@ -164,6 +168,7 @@ sealed interface LiquidModalRequest {
         val confirmLabel: String,
         val dismissLabel: String? = null,
         val neutralLabel: String? = null,
+        val destructiveConfirm: Boolean = false,
         override val dismissOnBackPress: Boolean = true,
         override val dismissOnClickOutside: Boolean = true,
         val onResult: (LiquidAlertResult) -> Unit,
@@ -248,6 +253,7 @@ class LiquidModalHostState {
         dismissLabel: String? = null,
         neutralLabel: String? = null,
         cancellable: Boolean = true,
+        destructiveConfirm: Boolean = false,
     ): LiquidAlertResult {
         val deferred = CompletableDeferred<LiquidAlertResult>()
         val id = idGenerator.getAndIncrement()
@@ -259,6 +265,7 @@ class LiquidModalHostState {
                 confirmLabel = confirmLabel,
                 dismissLabel = dismissLabel,
                 neutralLabel = neutralLabel,
+                destructiveConfirm = destructiveConfirm,
                 dismissOnBackPress = cancellable,
                 dismissOnClickOutside = cancellable,
                 onResult = { result ->
@@ -420,8 +427,20 @@ val LocalLiquidModalHostState: ProvidableCompositionLocal<LiquidModalHostState> 
 @Composable
 fun rememberLiquidModalHostState(): LiquidModalHostState = remember { LiquidModalHostState() }
 
+private class ModalEntryState(
+    val modal: LiquidModalRequest,
+    val transitionState: MutableTransitionState<Boolean>,
+)
+
+private const val BOTTOM_SHEET_ENTER_DURATION_MS = 340
+private const val BOTTOM_SHEET_EXIT_DURATION_MS = 210
+private val BottomSheetEnterEasing = CubicBezierEasing(0.34f, 1.38f, 0.48f, 1.06f)
+private val BottomSheetExitEasing = CubicBezierEasing(0.36f, 0.0f, 0.80f, 0.20f)
+private val BottomSheetOvershootBleed = 48.dp
+
 /**
- * 树内液态玻璃模态弹窗宿主（Layer 3），直接采样 [LocalContentBackdrop] 实现全屏真实背景折射。
+ * 树内液态玻璃模态弹窗宿主（Layer 3）：
+ * 采用轻盈低雾度遮罩以让底层鲜艳色彩穿透 `RegularThick` 弹窗边缘折射，原地展开菜单（[LiquidModalRequest.Custom]）保持无遮罩通透。
  */
 @Composable
 fun LiquidModalHost(
@@ -430,17 +449,52 @@ fun LiquidModalHost(
     backdrop: Backdrop = LocalContentBackdrop.current,
 ) {
     val activeModal = hostState.currentModal
+    val activeModals = hostState.modals
     val isNight = LocalIsNight.current
+    val a11y = LocalLiquidAccessibility.current
     val usesRealtimeBackdrop = LocalGlassRenderTier.current.usesRealtimeBackdrop
     val scrimColor = if (isNight) {
-        Color(0xFF04070D).copy(alpha = 0.56f)
+        Color(0xFF03060C).copy(alpha = 0.34f)
     } else {
-        Color(0xFFDCE3EE).copy(alpha = 0.50f)
+        Color(0xFF0F172A).copy(alpha = 0.18f)
     }
 
-    var lastRenderedModal by remember { mutableStateOf<LiquidModalRequest?>(null) }
-    if (activeModal != null) {
-        lastRenderedModal = activeModal
+    val entries = remember { mutableStateListOf<ModalEntryState>() }
+
+    // 同步当前模态栈与带退场动画的渲染队列：
+    // 新弹窗立即入队并启动进入动画；已移除的弹窗仅置 targetState = false，播放完退场动画后再销毁，
+    // 确保单层或叠层关闭 BottomSheet 时都能完整向下收起，且不阻塞新弹窗弹出与返回键响应。
+    val activeIds = remember(activeModals.toList()) { activeModals.map { it.id }.toSet() }
+    activeModals.forEach { modal ->
+        val existing = entries.firstOrNull { it.modal.id == modal.id }
+        if (existing == null) {
+            entries.add(
+                ModalEntryState(
+                    modal = modal,
+                    transitionState = MutableTransitionState(false).apply {
+                        targetState = true
+                    },
+                )
+            )
+        } else if (!existing.transitionState.targetState) {
+            existing.transitionState.targetState = true
+        }
+    }
+    entries.forEach { entry ->
+        if (entry.modal.id !in activeIds && entry.transitionState.targetState) {
+            entry.transitionState.targetState = false
+        }
+    }
+
+    // 清理已经完成退场动画的条目
+    val finishedIds = entries
+        .filter { !it.transitionState.targetState && it.transitionState.isIdle && !it.transitionState.currentState }
+        .map { it.modal.id }
+    LaunchedEffect(finishedIds) {
+        if (finishedIds.isNotEmpty()) {
+            val finishedSet = finishedIds.toSet()
+            entries.removeAll { it.modal.id in finishedSet }
+        }
     }
 
     val activeProgressCancellable = if (activeModal is LiquidModalRequest.Progress) {
@@ -459,229 +513,255 @@ fun LiquidModalHost(
         }
     }
 
-    AnimatedVisibility(
-        visible = activeModal != null,
-        enter = fadeIn(animationSpec = tween(180)),
-        exit = fadeOut(animationSpec = tween(150)),
-        modifier = modifier.fillMaxSize(),
-    ) {
-        val visibleModals = hostState.modals.ifEmpty { listOfNotNull(lastRenderedModal) }
-        if (visibleModals.isEmpty()) return@AnimatedVisibility
-        val topModal = visibleModals.last()
-        val isInteractive = activeModal != null
+    if (entries.isEmpty()) return
 
-        DisposableEffect(Unit) {
-            onDispose {
-                if (hostState.currentModal == null) {
-                    lastRenderedModal = null
-                }
+    Box(modifier = modifier.fillMaxSize()) {
+        var accumulatedBackdrop: Backdrop = backdrop
+
+        entries.forEachIndexed { index, entry ->
+            val modal = entry.modal
+            val isTopActive = activeModal?.id == modal.id
+            val hasUpperModal = index < entries.lastIndex
+            val modalInteractive = isTopActive && entry.transitionState.targetState
+            val alignment = if (modal is LiquidModalRequest.BottomSheet) {
+                Alignment.BottomCenter
+            } else {
+                Alignment.Center
             }
-        }
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            var accumulatedBackdrop: Backdrop = backdrop
+            // Custom 类型（如右上角零间距原地共面展开菜单）不叠加全屏灰暗遮罩，保持画布清澈
+            val layerScrimColor = when {
+                modal is LiquidModalRequest.Custom -> Color.Transparent
+                index == 0 -> scrimColor
+                else -> scrimColor.copy(alpha = scrimColor.alpha * 0.65f)
+            }
 
-            visibleModals.forEachIndexed { index, modal ->
-                val isTop = index == visibleModals.lastIndex
-                val hasUpperModal = !isTop
-                val modalInteractive = isInteractive && isTop
-                val alignment = if (modal is LiquidModalRequest.BottomSheet) {
-                    Alignment.BottomCenter
-                } else {
-                    Alignment.Center
+            key(modal.id) {
+                val isCustom = modal is LiquidModalRequest.Custom
+                val isBottomSheet = modal is LiquidModalRequest.BottomSheet
+                val needScrimBackdrop = usesRealtimeBackdrop && layerScrimColor.alpha > 0.005f
+                val layerScrimBackdrop = if (needScrimBackdrop) rememberLayerBackdrop() else null
+                val lowerModalBackdrop = if (hasUpperModal && usesRealtimeBackdrop) rememberLayerBackdrop() else null
+
+                val scrimEnter = when {
+                    isCustom -> EnterTransition.None
+                    a11y.reduceMotion -> fadeIn(animationSpec = tween(110))
+                    isBottomSheet -> fadeIn(animationSpec = tween(200))
+                    else -> fadeIn(animationSpec = tween(180))
                 }
-                val panelModifier = if (modal is LiquidModalRequest.BottomSheet) {
-                    Modifier.animateEnterExit(
-                        enter = slideInVertically(
-                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-                            initialOffsetY = { it / 2 },
+                val scrimExit = when {
+                    isCustom -> ExitTransition.None
+                    a11y.reduceMotion -> fadeOut(animationSpec = tween(90))
+                    isBottomSheet -> fadeOut(animationSpec = tween(220))
+                    else -> fadeOut(animationSpec = tween(150))
+                }
+
+                val panelEnter = when {
+                    isCustom -> EnterTransition.None
+                    a11y.reduceMotion -> fadeIn(animationSpec = tween(110))
+                    isBottomSheet -> slideInVertically(
+                        animationSpec = tween(
+                            durationMillis = BOTTOM_SHEET_ENTER_DURATION_MS,
+                            easing = BottomSheetEnterEasing,
                         ),
-                        exit = slideOutVertically(
-                            animationSpec = tween(160),
-                            targetOffsetY = { it / 2 },
-                        ),
+                        initialOffsetY = { it },
                     )
-                } else {
-                    Modifier.animateEnterExit(
-                        enter = scaleIn(
-                            animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
-                            initialScale = 0.92f,
+                    else -> fadeIn(animationSpec = tween(180)) + scaleIn(
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+                        initialScale = 0.94f,
+                    )
+                }
+                val panelExit = when {
+                    isCustom -> ExitTransition.None
+                    a11y.reduceMotion -> fadeOut(animationSpec = tween(90))
+                    isBottomSheet -> slideOutVertically(
+                        animationSpec = tween(
+                            durationMillis = BOTTOM_SHEET_EXIT_DURATION_MS,
+                            easing = BottomSheetExitEasing,
                         ),
-                        exit = scaleOut(
-                            animationSpec = tween(140),
-                            targetScale = 0.94f,
-                        ),
+                        targetOffsetY = { it },
+                    )
+                    else -> fadeOut(animationSpec = tween(140)) + scaleOut(
+                        animationSpec = tween(140),
+                        targetScale = 0.96f,
                     )
                 }
 
-                val layerScrimColor = if (index == 0) {
-                    scrimColor
+                val currentModalBackdrop: Backdrop = if (layerScrimBackdrop != null) {
+                    rememberCombinedBackdrop(accumulatedBackdrop, layerScrimBackdrop)
                 } else {
-                    scrimColor.copy(alpha = scrimColor.alpha * 0.65f)
+                    accumulatedBackdrop
                 }
 
-                key(modal.id) {
-                    val layerScrimBackdrop = if (usesRealtimeBackdrop) rememberLayerBackdrop() else null
-                    val lowerModalBackdrop = if (usesRealtimeBackdrop) rememberLayerBackdrop() else null
+                val modalInsetsModifier = if (isBottomSheet || isCustom) {
+                    Modifier.imePadding()
+                } else {
+                    Modifier
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .systemBarsPadding()
+                        .imePadding()
+                }
+                val modalPaneTitle = if (isBottomSheet) {
+                    liquidText("底部面板", "Bottom Sheet")
+                } else {
+                    liquidText("对话框", "Dialog")
+                }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (layerScrimBackdrop != null) {
-                                    Modifier.layerBackdrop(layerScrimBackdrop)
-                                } else {
-                                    Modifier
-                                }
+                AnimatedVisibility(
+                    visibleState = entry.transitionState,
+                    enter = EnterTransition.None,
+                    exit = ExitTransition.None,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .animateEnterExit(
+                                    enter = scrimEnter,
+                                    exit = scrimExit,
+                                )
+                                .then(
+                                    if (layerScrimBackdrop != null) {
+                                        Modifier.layerBackdrop(layerScrimBackdrop)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .background(layerScrimColor)
+                                .clearAndSetSemantics {}
+                                .clickable(
+                                    enabled = modalInteractive,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    if (modal.dismissOnClickOutside) {
+                                        hostState.dismiss()
+                                    }
+                                },
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (hasUpperModal && lowerModalBackdrop != null) {
+                                        Modifier.layerBackdrop(lowerModalBackdrop)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .then(modalInsetsModifier)
+                                .semantics {
+                                    isTraversalGroup = true
+                                    paneTitle = modalPaneTitle
+                                },
+                            contentAlignment = alignment,
+                        ) {
+                            val panelModifier = Modifier.animateEnterExit(
+                                enter = panelEnter,
+                                exit = panelExit,
                             )
-                            .background(layerScrimColor)
-                            .clearAndSetSemantics {}
-                            .clickable(
-                                enabled = modalInteractive,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                if (topModal.dismissOnClickOutside) {
-                                    hostState.dismiss()
-                                }
-                            },
-                    )
+                            CompositionLocalProvider(LocalContentBackdrop provides currentModalBackdrop) {
+                                when (modal) {
+                                    is LiquidModalRequest.Alert -> {
+                                        LiquidAlertDialogSurface(
+                                            title = modal.title,
+                                            message = modal.message,
+                                            confirmLabel = modal.confirmLabel,
+                                            dismissLabel = modal.dismissLabel,
+                                            neutralLabel = modal.neutralLabel,
+                                            destructiveConfirm = modal.destructiveConfirm,
+                                            onConfirm = { if (modalInteractive) modal.onResult(LiquidAlertResult.Confirmed) },
+                                            onDismiss = { if (modalInteractive) modal.onResult(LiquidAlertResult.Dismissed) },
+                                            onNeutral = { if (modalInteractive) modal.onResult(LiquidAlertResult.Neutral) },
+                                            modifier = panelModifier,
+                                            backdrop = currentModalBackdrop,
+                                        )
+                                    }
 
-                    val currentModalBackdrop: Backdrop = if (layerScrimBackdrop != null) {
-                        rememberCombinedBackdrop(accumulatedBackdrop, layerScrimBackdrop)
-                    } else {
-                        accumulatedBackdrop
-                    }
+                                    is LiquidModalRequest.TextInput -> {
+                                        LiquidTextInputDialogSurface(
+                                            title = modal.title,
+                                            initialValue = modal.initialValue,
+                                            label = modal.label,
+                                            placeholder = modal.placeholder,
+                                            hint = modal.hint,
+                                            singleLine = modal.singleLine,
+                                            maxLines = modal.maxLines,
+                                            keyboardOptions = modal.keyboardOptions,
+                                            showPasteButton = modal.showPasteButton,
+                                            delayErrorUntilInteracted = modal.delayErrorUntilInteracted,
+                                            confirmLabel = modal.confirmLabel,
+                                            dismissLabel = modal.dismissLabel,
+                                            resetLabel = modal.resetLabel,
+                                            validator = modal.validator,
+                                            onConfirm = { value ->
+                                                if (modalInteractive) modal.onResult(LiquidTextInputResult.Confirmed(value))
+                                            },
+                                            onReset = {
+                                                if (modalInteractive) modal.onResult(LiquidTextInputResult.Reset)
+                                            },
+                                            onDismiss = {
+                                                if (modalInteractive) modal.onResult(LiquidTextInputResult.Dismissed)
+                                            },
+                                            modifier = panelModifier,
+                                            backdrop = currentModalBackdrop,
+                                        )
+                                    }
 
-                    val modalInsetsModifier = if (modal is LiquidModalRequest.BottomSheet || modal is LiquidModalRequest.Custom) {
-                        Modifier.imePadding()
-                    } else {
-                        Modifier
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                            .systemBarsPadding()
-                            .imePadding()
-                    }
-                    val modalPaneTitle = if (modal is LiquidModalRequest.BottomSheet) {
-                        liquidText("底部面板", "Bottom Sheet")
-                    } else {
-                        liquidText("对话框", "Dialog")
-                    }
+                                    is LiquidModalRequest.Progress -> {
+                                        val progressState by modal.stateFlow.collectAsState()
+                                        LiquidProgressDialogSurface(
+                                            state = progressState,
+                                            onCancel = modal.onCancel?.let { cancelAction ->
+                                                { if (modalInteractive) cancelAction() }
+                                            },
+                                            modifier = panelModifier,
+                                            backdrop = currentModalBackdrop,
+                                        )
+                                    }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (hasUpperModal && lowerModalBackdrop != null) {
-                                    Modifier.layerBackdrop(lowerModalBackdrop)
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .then(modalInsetsModifier)
-                            .semantics {
-                                isTraversalGroup = true
-                                paneTitle = modalPaneTitle
-                            },
-                        contentAlignment = alignment,
-                    ) {
-                        CompositionLocalProvider(LocalContentBackdrop provides currentModalBackdrop) {
-                            when (modal) {
-                                is LiquidModalRequest.Alert -> {
-                                    LiquidAlertDialogSurface(
-                                        title = modal.title,
-                                        message = modal.message,
-                                        confirmLabel = modal.confirmLabel,
-                                        dismissLabel = modal.dismissLabel,
-                                        neutralLabel = modal.neutralLabel,
-                                        onConfirm = { if (modalInteractive) modal.onResult(LiquidAlertResult.Confirmed) },
-                                        onDismiss = { if (modalInteractive) modal.onResult(LiquidAlertResult.Dismissed) },
-                                        onNeutral = { if (modalInteractive) modal.onResult(LiquidAlertResult.Neutral) },
-                                        modifier = panelModifier,
-                                        backdrop = currentModalBackdrop,
-                                    )
-                                }
+                                    is LiquidModalRequest.BottomSheet -> {
+                                        LiquidBottomSheetSurface(
+                                            title = modal.title,
+                                            subtitle = modal.subtitle,
+                                            modifier = panelModifier,
+                                            backdrop = currentModalBackdrop,
+                                            onDismiss = if (modal.dismissOnClickOutside && modalInteractive) {
+                                                { modal.onDismissed() }
+                                            } else {
+                                                null
+                                            },
+                                            content = {
+                                                modal.content(this) {
+                                                    if (modalInteractive) modal.onDismissed()
+                                                }
+                                            },
+                                        )
+                                    }
 
-                                is LiquidModalRequest.TextInput -> {
-                                    LiquidTextInputDialogSurface(
-                                        title = modal.title,
-                                        initialValue = modal.initialValue,
-                                        label = modal.label,
-                                        placeholder = modal.placeholder,
-                                        hint = modal.hint,
-                                        singleLine = modal.singleLine,
-                                        maxLines = modal.maxLines,
-                                        keyboardOptions = modal.keyboardOptions,
-                                        showPasteButton = modal.showPasteButton,
-                                        delayErrorUntilInteracted = modal.delayErrorUntilInteracted,
-                                        confirmLabel = modal.confirmLabel,
-                                        dismissLabel = modal.dismissLabel,
-                                        resetLabel = modal.resetLabel,
-                                        validator = modal.validator,
-                                        onConfirm = { value ->
-                                            if (modalInteractive) modal.onResult(LiquidTextInputResult.Confirmed(value))
-                                        },
-                                        onReset = {
-                                            if (modalInteractive) modal.onResult(LiquidTextInputResult.Reset)
-                                        },
-                                        onDismiss = {
-                                            if (modalInteractive) modal.onResult(LiquidTextInputResult.Dismissed)
-                                        },
-                                        modifier = panelModifier,
-                                        backdrop = currentModalBackdrop,
-                                    )
-                                }
-
-                                is LiquidModalRequest.Progress -> {
-                                    val progressState by modal.stateFlow.collectAsState()
-                                    LiquidProgressDialogSurface(
-                                        state = progressState,
-                                        onCancel = modal.onCancel?.let { cancelAction ->
-                                            { if (modalInteractive) cancelAction() }
-                                        },
-                                        modifier = panelModifier,
-                                        backdrop = currentModalBackdrop,
-                                    )
-                                }
-
-                                is LiquidModalRequest.BottomSheet -> {
-                                    LiquidBottomSheetSurface(
-                                        title = modal.title,
-                                        subtitle = modal.subtitle,
-                                        modifier = panelModifier,
-                                        backdrop = currentModalBackdrop,
-                                        onDismiss = if (modal.dismissOnClickOutside && modalInteractive) {
-                                            { modal.onDismissed() }
-                                        } else {
-                                            null
-                                        },
-                                        content = {
-                                            modal.content(this) {
+                                    is LiquidModalRequest.Custom -> {
+                                        Box(
+                                            modifier = panelModifier.pointerInput(Unit) {
+                                                detectTapGestures {}
+                                            }
+                                        ) {
+                                            modal.content(currentModalBackdrop) {
                                                 if (modalInteractive) modal.onDismissed()
                                             }
-                                        },
-                                    )
-                                }
-
-                                is LiquidModalRequest.Custom -> {
-                                    Box(
-                                        modifier = panelModifier.pointerInput(Unit) {
-                                            detectTapGestures {}
-                                        }
-                                    ) {
-                                        modal.content(currentModalBackdrop) {
-                                            if (modalInteractive) modal.onDismissed()
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    accumulatedBackdrop = if (hasUpperModal && lowerModalBackdrop != null) {
-                        rememberCombinedBackdrop(currentModalBackdrop, lowerModalBackdrop)
-                    } else {
-                        currentModalBackdrop
-                    }
+                accumulatedBackdrop = if (hasUpperModal && lowerModalBackdrop != null) {
+                    rememberCombinedBackdrop(currentModalBackdrop, lowerModalBackdrop)
+                } else {
+                    currentModalBackdrop
                 }
             }
         }
@@ -689,70 +769,38 @@ fun LiquidModalHost(
 }
 
 /**
- * 液态玻璃弹窗面板容器（双层导出 `modalSurfaceBackdrop` 供内部按钮同帧实时折射）。
+ * iOS 26 `RegularThick` 液态玻璃弹窗面板容器：
+ * 彻底移除旧版 `modalSurfaceBackdrop` 二次离屏导出，内部次级控件统一采用 `useThinOverlayOnly = true`
+ * 极薄半透明填充层，唯一主操作采用 `Tinted` 着色玻璃，从根源上消灭 Glass-on-Glass 浑浊与双倍离屏开销。
  */
 @Composable
 fun LiquidModalGlassPanel(
     modifier: Modifier = Modifier,
     shape: Shape = ContinuousRoundedCornerShape(28.dp),
     backdrop: Backdrop = LocalContentBackdrop.current,
-    spec: LiquidGlassSpec = LiquidGlassSpecs.Modal,
+    spec: LiquidGlassSpec = LiquidGlassSpecs.RegularThick,
     forceDarkGlass: Boolean = false,
     contentModifier: Modifier = Modifier,
     content: @Composable ColumnScope.(surfaceBackdrop: Backdrop) -> Unit,
 ) {
-    val context = LocalContext.current
-    val resolvedTier = LocalGlassRenderTier.current.resolve(context)
-    val usesRealtimeBackdrop = resolvedTier.usesRealtimeBackdrop && backdrop !== emptyBackdrop()
-
-    if (!usesRealtimeBackdrop) {
-        Column(
-            modifier = modifier
-                .liquidGlass(
-                    shape = shape,
-                    backdrop = backdrop,
-                    spec = spec,
-                    forceDarkGlass = forceDarkGlass,
-                )
-                .then(contentModifier),
-        ) {
-            content(backdrop)
-        }
-        return
-    }
-
-    val modalSurfaceBackdrop = rememberLayerBackdrop()
-
-    Box(
-        modifier = modifier,
-        propagateMinConstraints = true,
+    Column(
+        modifier = modifier
+            .liquidGlass(
+                shape = shape,
+                backdrop = backdrop,
+                spec = spec,
+                forceDarkGlass = forceDarkGlass,
+                variant = LiquidGlassVariant.RegularThick,
+            )
+            .clip(shape)
+            .then(contentModifier),
     ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .liquidGlass(
-                    shape = shape,
-                    backdrop = backdrop,
-                    spec = spec,
-                    forceDarkGlass = forceDarkGlass,
-                    exportedBackdrop = modalSurfaceBackdrop,
-                ),
-        )
-
-        Column(
-            modifier = Modifier
-                .clip(shape)
-                .then(contentModifier),
-        ) {
-            CompositionLocalProvider(LocalContentBackdrop provides modalSurfaceBackdrop) {
-                content(modalSurfaceBackdrop)
-            }
-        }
+        content(backdrop)
     }
 }
 
 /**
- * 声明式液态玻璃警告对话框面板。
+ * 声明式液态玻璃警告对话框面板（单一主操作采用 `#0A84FF` 冰晶蓝或 `#FF453A` 警示红 Tinted 玻璃，取消按钮采用 ThinOverlay）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -766,9 +814,20 @@ fun LiquidAlertDialogSurface(
     onDismiss: (() -> Unit)? = null,
     neutralLabel: String? = null,
     onNeutral: (() -> Unit)? = null,
+    destructiveConfirm: Boolean = false,
     backdrop: Backdrop = LocalContentBackdrop.current,
 ) {
     val colors = LiquidPlayerTheme.colors
+    val confirmTint = remember(destructiveConfirm) {
+        LiquidGlassVariant.Tinted(
+            if (destructiveConfirm) {
+                LiquidGlassVariant.Tinted.DangerRed
+            } else {
+                LiquidGlassVariant.Tinted.IceBlue
+            }
+        )
+    }
+
     LiquidModalGlassPanel(
         modifier = modifier
             .padding(horizontal = 24.dp, vertical = 16.dp)
@@ -777,7 +836,7 @@ fun LiquidAlertDialogSurface(
             .pointerInput(Unit) { detectTapGestures {} },
         shape = ContinuousRoundedCornerShape(28.dp),
         backdrop = backdrop,
-        spec = LiquidGlassSpecs.Modal,
+        spec = LiquidGlassSpecs.RegularThick,
         contentModifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
     ) { surfaceBackdrop ->
         if (title.isNotBlank()) {
@@ -816,6 +875,7 @@ fun LiquidAlertDialogSurface(
                     text = neutralLabel,
                     onClick = onNeutral,
                     emphasized = false,
+                    useThinOverlayOnly = true,
                     backdrop = surfaceBackdrop,
                 )
             }
@@ -824,6 +884,7 @@ fun LiquidAlertDialogSurface(
                     text = dismissLabel,
                     onClick = onDismiss,
                     emphasized = false,
+                    useThinOverlayOnly = true,
                     backdrop = surfaceBackdrop,
                 )
             }
@@ -831,6 +892,7 @@ fun LiquidAlertDialogSurface(
                 text = confirmLabel,
                 onClick = onConfirm,
                 emphasized = true,
+                tintVariant = confirmTint,
                 backdrop = surfaceBackdrop,
             )
         }
@@ -899,7 +961,7 @@ fun LiquidTextInputDialogSurface(
             .pointerInput(Unit) { detectTapGestures {} },
         shape = ContinuousRoundedCornerShape(28.dp),
         backdrop = backdrop,
-        spec = LiquidGlassSpecs.Modal,
+        spec = LiquidGlassSpecs.RegularThick,
         contentModifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
     ) { surfaceBackdrop ->
         if (title.isNotBlank()) {
@@ -950,6 +1012,7 @@ fun LiquidTextInputDialogSurface(
                     text = resetLabel,
                     onClick = { onReset?.invoke() ?: onConfirm("") },
                     emphasized = false,
+                    useThinOverlayOnly = true,
                     backdrop = surfaceBackdrop,
                 )
             }
@@ -957,6 +1020,7 @@ fun LiquidTextInputDialogSurface(
                 text = dismissLabel,
                 onClick = onDismiss,
                 emphasized = false,
+                useThinOverlayOnly = true,
                 backdrop = surfaceBackdrop,
             )
             LiquidCapsuleButton(
@@ -964,6 +1028,7 @@ fun LiquidTextInputDialogSurface(
                 onClick = submitAction,
                 enabled = isValid || !showError,
                 emphasized = true,
+                tintVariant = remember { LiquidGlassVariant.Tinted(LiquidGlassVariant.Tinted.IceBlue) },
                 backdrop = surfaceBackdrop,
             )
         }
@@ -989,7 +1054,7 @@ fun LiquidProgressDialogSurface(
             .pointerInput(Unit) { detectTapGestures {} },
         shape = ContinuousRoundedCornerShape(28.dp),
         backdrop = backdrop,
-        spec = LiquidGlassSpecs.Modal,
+        spec = LiquidGlassSpecs.RegularThick,
         contentModifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
     ) { surfaceBackdrop ->
         if (state.title.isNotBlank()) {
@@ -1026,6 +1091,7 @@ fun LiquidProgressDialogSurface(
                     text = state.cancelLabel,
                     onClick = onCancel,
                     emphasized = false,
+                    useThinOverlayOnly = true,
                     backdrop = surfaceBackdrop,
                 )
             }
@@ -1034,7 +1100,7 @@ fun LiquidProgressDialogSurface(
 }
 
 /**
- * 声明式液态玻璃底部抽屉面板（支持顶部指示条与跟手下滑关闭）。
+ * 声明式液态玻璃底部抽屉面板（RegularThick 柔散射 + 支持顶部指示条与跟手下滑关闭）。
  */
 @Composable
 fun LiquidBottomSheetSurface(
@@ -1087,7 +1153,6 @@ fun LiquidBottomSheetSurface(
         }
     }
 
-    // 使用 scrollable 而非 draggable，使面板被 Compose 识别为可滚动容器，从而为内部选项启用 100ms 按压延迟判定
     val scrollableState = rememberScrollableState { delta ->
         if (currentOnDismiss == null || dismissing) return@rememberScrollableState 0f
         val current = dragOffsetY.value
@@ -1119,7 +1184,6 @@ fun LiquidBottomSheetSurface(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                // 阻止内层列表惯性触顶（SideEffect）穿透到外层面板触发误下滑
                 return if (source != NestedScrollSource.UserInput && available.y > 0f) {
                     Offset(0f, available.y)
                 } else {
@@ -1194,6 +1258,20 @@ fun LiquidBottomSheetSurface(
             .fillMaxWidth()
             .widthIn(max = 520.dp)
             .statusBarsPadding()
+            .layout { measurable, constraints ->
+                // 底部保留 48dp 出血高度藏在屏幕外，打开贝塞尔超调回弹时底边依然严丝合缝不露底
+                val bleedPx = BottomSheetOvershootBleed.roundToPx()
+                val expandedConstraints = if (constraints.hasBoundedHeight) {
+                    constraints.copy(maxHeight = constraints.maxHeight + bleedPx)
+                } else {
+                    constraints
+                }
+                val placeable = measurable.measure(expandedConstraints)
+                val layoutHeight = (placeable.height - bleedPx).coerceAtLeast(0)
+                layout(placeable.width, layoutHeight) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
             .onSizeChanged { sheetHeightPx = it.height.toFloat() }
             .graphicsLayer { translationY = dragOffsetY.value.coerceAtLeast(0f) }
             .nestedScroll(nestedScrollConnection)
@@ -1207,12 +1285,12 @@ fun LiquidBottomSheetSurface(
             .pointerInput(Unit) { detectTapGestures {} },
         shape = sheetShape,
         backdrop = backdrop,
-        spec = LiquidGlassSpecs.Modal,
+        spec = LiquidGlassSpecs.RegularThick,
         forceDarkGlass = forceDarkGlass,
         contentModifier = Modifier
             .nestedScroll(blockChildFlingScrollConnection)
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 32.dp + BottomSheetOvershootBleed),
     ) { _ ->
         Box(
             modifier = Modifier

@@ -55,6 +55,7 @@ import com.github.wangbo96.liquidplayer.design.components.LiquidProgressState
 import com.github.wangbo96.liquidplayer.design.components.LiquidToastDuration
 import com.github.wangbo96.liquidplayer.design.components.rememberLiquidModalHostState
 import com.github.wangbo96.liquidplayer.design.components.rememberLiquidToastHostState
+import com.github.wangbo96.liquidplayer.design.model.BackgroundPlayBehavior
 import com.github.wangbo96.liquidplayer.design.model.formatFileSize
 import com.github.wangbo96.liquidplayer.design.model.MainTab
 import com.github.wangbo96.liquidplayer.design.model.VaultVideoUi
@@ -77,6 +78,7 @@ import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalIsNight
 import com.github.wangbo96.liquidplayer.ui.PlayerLaunchContract
 import com.github.wangbo96.liquidplayer.ui.toAppSettingsUi
+import com.github.wangbo96.liquidplayer.ui.toDataBackgroundLeaveBehavior
 import com.github.wangbo96.liquidplayer.ui.toDataDarkMode
 import com.github.wangbo96.liquidplayer.ui.toDataDecoderPreference
 import com.github.wangbo96.liquidplayer.ui.toDataDefaultVideoSection
@@ -121,7 +123,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Liquid Player 主界面 Activity（继承 FragmentActivity 以支持 BiometricPrompt 指纹/面容解锁）：
- * - 负责串联双页签主壳（【视频】+【设置】）、后台伴音迷你浮条、私密保险箱与媒体库 DLNA 投屏；
+ * - 负责串联 iOS 26 分离式悬浮底栏主壳（【全部 / 文件夹 / 片单 / 设置】四槽液滴胶囊 + 独立搜索玻璃球）、
+ *   后台伴音同心迷你浮条、私密保险箱与媒体库 DLNA 投屏；
  * - 完整处理 Android 7-15 存储权限与分区存储删改授权；
  * - 强制执行隐私红线：进入私密保险箱全流程挂载 `FLAG_SECURE`，退出后及时恢复。
  */
@@ -297,13 +300,32 @@ class MainActivity : FragmentActivity() {
         container.setVaultSessionUnlocked(resolvedMode == VaultScreenMode.Unlocked)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // 从后台切回前台时：若播放页正处于自动画中画或自动后台伴音，尽早直达原播放页（并自动关闭画中画）
+        if (container.playerSessionStore.consumeAutoResumePlayerOnMainForeground()) {
+            startActivity(PlayerLaunchContract.createResumeBackgroundIntent(this))
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (container.playerSessionStore.consumeAutoResumePlayerOnMainForeground()) {
+            startActivity(PlayerLaunchContract.createResumeBackgroundIntent(this))
+            return
+        }
         val previouslyGranted = hasStoragePermissionState.value
         updatePermissionFlags()
         if (hasStoragePermissionState.value) {
             // 首次进入、从设置授权返回或从播放页返回时刷新本地媒体库
             triggerLibraryRefresh(silent = previouslyGranted)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            container.playerSessionStore.onMainBackgroundedWhileInPip()
         }
     }
 
@@ -1201,7 +1223,7 @@ class MainActivity : FragmentActivity() {
         // 记录主页上次按下返回键的时间戳（单调时钟），用于二次返回确认退出
         var lastBackPressElapsedMs by remember { mutableStateOf(0L) }
 
-        // 统一处理返回键层级：封面调整弹窗 -> 私密保险箱 -> DLNA 投屏 -> 设置页切回视频列表 -> 片单详情 -> 文件夹上级 -> 搜索栏 -> 主页二次返回退出
+        // 统一处理返回键层级：封面调整弹窗 -> 私密保险箱 -> DLNA 投屏 -> 底部展开搜索栏 -> 设置页切回视频列表 -> 片单详情 -> 文件夹上级 -> 主页二次返回退出
         BackHandler(enabled = true) {
             when {
                 coverPickerTarget != null -> {
@@ -1219,6 +1241,11 @@ class MainActivity : FragmentActivity() {
                     container.dlnaCastManager.stopScan()
                     dlnaTargetVideo = null
                 }
+                isSearchActive -> {
+                    lastBackPressElapsedMs = 0L
+                    isSearchActive = false
+                    searchQueryFlow.value = ""
+                }
                 currentTab != MainTab.Video -> {
                     lastBackPressElapsedMs = 0L
                     currentTab = MainTab.Video
@@ -1230,11 +1257,6 @@ class MainActivity : FragmentActivity() {
                 currentFolderPath != null -> {
                     lastBackPressElapsedMs = 0L
                     currentFolderPath = null
-                }
-                isSearchActive -> {
-                    lastBackPressElapsedMs = 0L
-                    isSearchActive = false
-                    searchQueryFlow.value = ""
                 }
                 else -> {
                     val now = SystemClock.elapsedRealtime()
@@ -1251,6 +1273,7 @@ class MainActivity : FragmentActivity() {
         LiquidPlayerTheme(
             darkMode = prefs.darkMode.toUiDarkMode(),
             glassRenderTier = prefs.glassTier.toUiGlassTier(),
+            isPlayerScreen = false,
         ) {
             val isNight = LocalIsNight.current
             LaunchedEffect(isNight) {
@@ -1263,13 +1286,42 @@ class MainActivity : FragmentActivity() {
                 MainShellScreen(
                     currentTab = currentTab,
                     showBottomBar = !(currentTab == MainTab.Video && isVideoSelectionMode),
-                    onTabSelect = { currentTab = it },
+                    onTabSelect = { tab ->
+                        currentTab = tab
+                        if (tab == MainTab.Settings && isSearchActive) {
+                            isSearchActive = false
+                            searchQueryFlow.value = ""
+                        }
+                    },
                     onTabReselect = { tab ->
                         if (tab == MainTab.Video) {
                             currentFolderPath = null
                             selectedPlaylistId = null
                         }
                     },
+                    currentSection = sectionTab,
+                    onSelectSection = { targetSection ->
+                        currentTab = MainTab.Video
+                        sectionTab = targetSection
+                        if (targetSection != VideoSectionTab.Folders) {
+                            currentFolderPath = null
+                        }
+                        if (targetSection != VideoSectionTab.Playlists) {
+                            selectedPlaylistId = null
+                        }
+                    },
+                    isSearchActive = isSearchActive,
+                    searchQuery = searchQuery,
+                    onSearchActiveChange = { active ->
+                        isSearchActive = active
+                        if (active && currentTab != MainTab.Video) {
+                            currentTab = MainTab.Video
+                        }
+                        if (!active) {
+                            searchQueryFlow.value = ""
+                        }
+                    },
+                    onSearchQueryChange = { searchQueryFlow.value = it },
                     backgroundAudio = backgroundPlayback.toBackgroundAudioUi(),
                     onOpenBackgroundPlayer = {
                         startActivity(PlayerLaunchContract.createResumeBackgroundIntent(this@MainActivity))
@@ -1570,6 +1622,23 @@ class MainActivity : FragmentActivity() {
                                         )
                                     }
                                 },
+                                onMoveFoldersToPrivateVault = { folders ->
+                                    val normalizedTargets = folders.map {
+                                        VideoLibraryRepository.normalizeFolderPath(it.path).lowercase()
+                                    }.toSet()
+                                    val folderVideos = allVideoItems.filter { item ->
+                                        VideoLibraryRepository.normalizeFolderPath(item.folderPath).lowercase() in normalizedTargets
+                                    }
+                                    if (folderVideos.isEmpty()) {
+                                        toastHostState.enqueue("所选文件夹内暂无可移入的视频")
+                                    } else {
+                                        val targetFolderName = if (folders.size == 1) folders.first().name else null
+                                        requestMoveVideosToVaultWithPermissionCheck(
+                                            items = folderVideos,
+                                            targetFolderName = targetFolderName,
+                                        )
+                                    }
+                                },
                                 onBlacklistFolder = { folder ->
                                     coroutineScope.launch {
                                         container.preferencesRepository.addBlacklistFolder(folder.path)
@@ -1582,6 +1651,27 @@ class MainActivity : FragmentActivity() {
                                             currentFolderPath = null
                                         }
                                         toastHostState.enqueue("已将「${folder.name}」加入黑名单")
+                                    }
+                                },
+                                onBlacklistFolders = { folders ->
+                                    coroutineScope.launch {
+                                        folders.forEach { folder ->
+                                            container.preferencesRepository.addBlacklistFolder(folder.path)
+                                            val activeFolder = currentFolderPath
+                                            if (activeFolder != null && (
+                                                    activeFolder.equals(folder.path, ignoreCase = true) ||
+                                                        activeFolder.startsWith("${folder.path}/", ignoreCase = true)
+                                                    )
+                                            ) {
+                                                currentFolderPath = null
+                                            }
+                                        }
+                                        val msg = if (folders.size == 1) {
+                                            "已将「${folders.first().name}」加入黑名单"
+                                        } else {
+                                            "已将 ${folders.size} 个文件夹加入黑名单"
+                                        }
+                                        toastHostState.enqueue(msg)
                                     }
                                 },
                                 onCreatePlaylist = { name ->
@@ -1608,6 +1698,23 @@ class MainActivity : FragmentActivity() {
                                         }
                                         container.videoLibraryRepository.deletePlaylist(playlist.id)
                                         toastHostState.enqueue("已删除片单")
+                                    }
+                                },
+                                onDeletePlaylists = { playlists ->
+                                    coroutineScope.launch {
+                                        val ids = playlists.map { it.id }.toSet()
+                                        if (selectedPlaylistId in ids) {
+                                            selectedPlaylistId = null
+                                        }
+                                        playlists.forEach { playlist ->
+                                            container.videoLibraryRepository.deletePlaylist(playlist.id)
+                                        }
+                                        val msg = if (playlists.size == 1) {
+                                            "已删除片单"
+                                        } else {
+                                            "已删除 ${playlists.size} 个片单"
+                                        }
+                                        toastHostState.enqueue(msg)
                                     }
                                 },
                                 onOpenPlaylist = { playlist ->
@@ -1648,9 +1755,14 @@ class MainActivity : FragmentActivity() {
                                         container.preferencesRepository.setResumePolicy(strategy.toDataResumePolicy())
                                     }
                                 },
-                                onToggleAutoPip = { enabled ->
+                                onChangeBackgroundPlayBehavior = { behavior ->
+                                    if (behavior == BackgroundPlayBehavior.BackgroundAudio) {
+                                        requestNotificationPermissionIfNeeded()
+                                    }
                                     coroutineScope.launch {
-                                        container.preferencesRepository.setAutoPipEnabled(enabled)
+                                        container.preferencesRepository.setBackgroundLeaveBehavior(
+                                            behavior.toDataBackgroundLeaveBehavior()
+                                        )
                                     }
                                 },
                                 onToggleAutoPlayNext = { enabled ->
@@ -1671,12 +1783,6 @@ class MainActivity : FragmentActivity() {
                                 onToggleRememberAspectRatio = { enabled ->
                                     coroutineScope.launch {
                                         container.preferencesRepository.setRememberAspectRatio(enabled)
-                                    }
-                                },
-                                onToggleRememberBackgroundPlay = { enabled ->
-                                    coroutineScope.launch {
-                                        container.preferencesRepository.setRememberBackgroundPlay(enabled)
-                                        container.preferencesRepository.setBackgroundPlayEnabled(enabled)
                                     }
                                 },
                                 onToggleShowTopBarClock = { show ->

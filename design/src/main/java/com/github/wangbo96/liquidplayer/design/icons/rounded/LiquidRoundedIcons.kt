@@ -6,7 +6,7 @@ import androidx.compose.material.icons.materialPath
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
- * 圆角（Rounded）扩展矢量图标集合（共 54 个）。
+ * 圆角（Rounded）扩展矢量图标集合（共 55 个）。
  * 从 Material Icons 官方矢量路径按需内联，替代 83MB 的 material-icons-extended 全量依赖以显著提速编译并减小包体。
  */
 
@@ -1565,6 +1565,58 @@ val Icons.Rounded.LockOpen: ImageVector
     }
 
 private var _lockOpen: ImageVector? = null
+
+val Icons.Rounded.LockOutline: ImageVector
+    get() {
+        if (_lockOutline != null) {
+            return _lockOutline!!
+        }
+        _lockOutline = materialIcon(name = "Rounded.LockOutline") {
+            materialPath {
+                moveTo(12.0f, 13.0f)
+                curveToRelative(-1.1f, 0.0f, -2.0f, 0.9f, -2.0f, 2.0f)
+                reflectiveCurveToRelative(0.9f, 2.0f, 2.0f, 2.0f)
+                reflectiveCurveToRelative(2.0f, -0.9f, 2.0f, -2.0f)
+                reflectiveCurveToRelative(-0.9f, -2.0f, -2.0f, -2.0f)
+                close()
+                moveTo(18.0f, 8.0f)
+                horizontalLineToRelative(-1.0f)
+                verticalLineTo(6.0f)
+                curveToRelative(0.0f, -2.76f, -2.24f, -5.0f, -5.0f, -5.0f)
+                reflectiveCurveTo(7.0f, 3.24f, 7.0f, 6.0f)
+                verticalLineToRelative(2.0f)
+                horizontalLineTo(6.0f)
+                curveToRelative(-1.1f, 0.0f, -2.0f, 0.9f, -2.0f, 2.0f)
+                verticalLineToRelative(10.0f)
+                curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+                horizontalLineToRelative(12.0f)
+                curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+                verticalLineTo(10.0f)
+                curveToRelative(0.0f, -1.1f, -0.9f, -2.0f, -2.0f, -2.0f)
+                close()
+                moveTo(8.9f, 6.0f)
+                curveToRelative(0.0f, -1.71f, 1.39f, -3.1f, 3.1f, -3.1f)
+                reflectiveCurveToRelative(3.1f, 1.39f, 3.1f, 3.1f)
+                verticalLineToRelative(2.0f)
+                horizontalLineTo(8.9f)
+                verticalLineTo(6.0f)
+                close()
+                moveTo(18.0f, 19.0f)
+                curveToRelative(0.0f, 0.55f, -0.45f, 1.0f, -1.0f, 1.0f)
+                lineTo(7.0f, 20.0f)
+                curveToRelative(-0.55f, 0.0f, -1.0f, -0.45f, -1.0f, -1.0f)
+                verticalLineToRelative(-8.0f)
+                curveToRelative(0.0f, -0.55f, 0.45f, -1.0f, 1.0f, -1.0f)
+                horizontalLineToRelative(10.0f)
+                curveToRelative(0.55f, 0.0f, 1.0f, 0.45f, 1.0f, 1.0f)
+                verticalLineToRelative(8.0f)
+                close()
+            }
+        }
+        return _lockOutline!!
+    }
+
+private var _lockOutline: ImageVector? = null
 
 val Icons.Rounded.Movie: ImageVector
     get() {

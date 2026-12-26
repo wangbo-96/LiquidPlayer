@@ -51,7 +51,7 @@ class PlayerPreferencesRepository(context: Context) {
         return preferencesFlow.first()
     }
 
-    // region 外观与液态玻璃
+    // region 外观与液态玻璃（含体感高光与无障碍视觉辅助）
 
     suspend fun setDarkMode(mode: AppDarkMode) {
         dataStore.edit { it[Keys.DARK_MODE] = mode.name }
@@ -142,8 +142,13 @@ class PlayerPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.RESUME_POLICY] = policy.name }
     }
 
-    suspend fun setAutoPipEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.AUTO_PIP_ENABLED] = enabled }
+    suspend fun setBackgroundLeaveBehavior(behavior: BackgroundLeaveBehavior) {
+        dataStore.edit { prefs ->
+            prefs[Keys.BACKGROUND_LEAVE_BEHAVIOR] = behavior.name
+            prefs.remove(Keys.AUTO_PIP_ENABLED)
+            prefs.remove(Keys.REMEMBER_BACKGROUND_PLAY)
+            prefs.remove(Keys.BACKGROUND_PLAY_ENABLED)
+        }
     }
 
     suspend fun setAutoPlayNext(enabled: Boolean) {
@@ -177,14 +182,6 @@ class PlayerPreferencesRepository(context: Context) {
 
     suspend fun setSavedAspectRatio(aspectRatio: AspectRatioPreference) {
         dataStore.edit { it[Keys.SAVED_ASPECT_RATIO] = aspectRatio.name }
-    }
-
-    suspend fun setRememberBackgroundPlay(enabled: Boolean) {
-        dataStore.edit { it[Keys.REMEMBER_BACKGROUND_PLAY] = enabled }
-    }
-
-    suspend fun setBackgroundPlayEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.BACKGROUND_PLAY_ENABLED] = enabled }
     }
 
     suspend fun setShowTopBarClock(show: Boolean) {
@@ -306,7 +303,12 @@ class PlayerPreferencesRepository(context: Context) {
             scanNoMediaFolders = prefs[Keys.SCAN_NOMEDIA_FOLDERS] ?: (prefs[Keys.SCAN_HIDDEN_AND_NOMEDIA] ?: false),
             defaultDecoder = parseEnum(prefs[Keys.DEFAULT_DECODER], DecoderPreference.HARDWARE),
             resumePolicy = parseEnum(prefs[Keys.RESUME_POLICY], ResumePolicy.ASK),
-            autoPipEnabled = prefs[Keys.AUTO_PIP_ENABLED] ?: true,
+            backgroundLeaveBehavior = resolveLegacyBackgroundLeaveBehavior(
+                storedBehaviorRaw = prefs[Keys.BACKGROUND_LEAVE_BEHAVIOR],
+                legacyAutoPipEnabled = prefs[Keys.AUTO_PIP_ENABLED],
+                legacyRememberBackgroundPlay = prefs[Keys.REMEMBER_BACKGROUND_PLAY],
+                legacyBackgroundPlayEnabled = prefs[Keys.BACKGROUND_PLAY_ENABLED],
+            ),
             autoPlayNext = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
             powerSaveSurfaceView = prefs[Keys.POWER_SAVE_SURFACE_VIEW] ?: false,
             rememberSpeed = prefs[Keys.REMEMBER_SPEED] ?: true,
@@ -315,8 +317,6 @@ class PlayerPreferencesRepository(context: Context) {
             savedBrightness = prefs[Keys.SAVED_BRIGHTNESS] ?: -1f,
             rememberAspectRatio = prefs[Keys.REMEMBER_ASPECT_RATIO] ?: true,
             savedAspectRatio = parseEnum(prefs[Keys.SAVED_ASPECT_RATIO], AspectRatioPreference.FIT),
-            rememberBackgroundPlay = prefs[Keys.REMEMBER_BACKGROUND_PLAY] ?: false,
-            backgroundPlayEnabled = prefs[Keys.BACKGROUND_PLAY_ENABLED] ?: false,
             showTopBarClock = prefs[Keys.SHOW_TOPBAR_CLOCK] ?: true,
             showTopBarBattery = prefs[Keys.SHOW_TOPBAR_BATTERY] ?: true,
             showRemainingTime = prefs[Keys.SHOW_REMAINING_TIME] ?: false,
@@ -399,6 +399,8 @@ class PlayerPreferencesRepository(context: Context) {
 
         val DEFAULT_DECODER = stringPreferencesKey("default_decoder")
         val RESUME_POLICY = stringPreferencesKey("resume_policy")
+        val BACKGROUND_LEAVE_BEHAVIOR = stringPreferencesKey("background_leave_behavior")
+        // 以下三项为旧版独立布尔开关，仅保留用于老配置升级迁移
         val AUTO_PIP_ENABLED = booleanPreferencesKey("auto_pip_enabled")
         val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
         val POWER_SAVE_SURFACE_VIEW = booleanPreferencesKey("power_save_surface_view")
@@ -448,5 +450,35 @@ class PlayerPreferencesRepository(context: Context) {
         val AUTO_CHECK_UPDATE = booleanPreferencesKey("auto_check_update")
         val LAST_UPDATE_CHECK_TIME_MS = longPreferencesKey("last_update_check_time_ms")
         val IGNORED_UPDATE_VERSION_CODE = intPreferencesKey("ignored_update_version_code")
+    }
+
+    companion object {
+        /**
+         * 解析播放页退至后台行为，并无损兼容旧版独立布尔开关升级迁移：
+         * 若旧版本曾开启后台伴音，升级后优先迁移为 [BackgroundLeaveBehavior.BACKGROUND_AUDIO]；
+         * 否则沿用旧版自动画中画开关状态。
+         */
+        internal fun resolveLegacyBackgroundLeaveBehavior(
+            storedBehaviorRaw: String?,
+            legacyAutoPipEnabled: Boolean?,
+            legacyRememberBackgroundPlay: Boolean?,
+            legacyBackgroundPlayEnabled: Boolean?,
+        ): BackgroundLeaveBehavior {
+            if (!storedBehaviorRaw.isNullOrBlank()) {
+                BackgroundLeaveBehavior.entries
+                    .firstOrNull { it.name == storedBehaviorRaw }
+                    ?.let { return it }
+            }
+            val legacyBackgroundOn = legacyRememberBackgroundPlay == true &&
+                legacyBackgroundPlayEnabled != false
+            if (legacyBackgroundOn) {
+                return BackgroundLeaveBehavior.BACKGROUND_AUDIO
+            }
+            return if (legacyAutoPipEnabled == false) {
+                BackgroundLeaveBehavior.PAUSE
+            } else {
+                BackgroundLeaveBehavior.AUTO_PIP
+            }
+        }
     }
 }

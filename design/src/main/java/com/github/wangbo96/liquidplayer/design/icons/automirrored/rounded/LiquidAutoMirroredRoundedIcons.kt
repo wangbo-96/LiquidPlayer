@@ -6,7 +6,7 @@ import androidx.compose.material.icons.materialPath
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
- * 自动镜像圆角（AutoMirrored.Rounded）扩展矢量图标集合（共 8 个）。
+ * 自动镜像圆角（AutoMirrored.Rounded）扩展矢量图标集合（共 9 个）。
  * 从 Material Icons 官方矢量路径按需内联，替代 83MB 的 material-icons-extended 全量依赖以显著提速编译并减小包体。
  */
 
@@ -196,6 +196,62 @@ val Icons.AutoMirrored.Rounded.PlaylistPlay: ImageVector
     }
 
 private var _playlistPlay: ImageVector? = null
+
+val Icons.AutoMirrored.Rounded.PlaylistRemove: ImageVector
+    get() {
+        if (_playlistRemove != null) {
+            return _playlistRemove!!
+        }
+        _playlistRemove = materialIcon(name = "AutoMirrored.Rounded.PlaylistRemove", autoMirror = true) {
+            materialPath {
+                moveTo(13.0f, 10.0f)
+                lineTo(3.0f, 10.0f)
+                curveToRelative(-0.55f, 0.0f, -1.0f, 0.45f, -1.0f, 1.0f)
+                reflectiveCurveToRelative(0.45f, 1.0f, 1.0f, 1.0f)
+                horizontalLineToRelative(10.0f)
+                curveToRelative(0.55f, 0.0f, 1.0f, -0.45f, 1.0f, -1.0f)
+                reflectiveCurveToRelative(-0.45f, -1.0f, -1.0f, -1.0f)
+                close()
+                moveTo(13.0f, 6.0f)
+                lineTo(3.0f, 6.0f)
+                curveToRelative(-0.55f, 0.0f, -1.0f, 0.45f, -1.0f, 1.0f)
+                reflectiveCurveToRelative(0.45f, 1.0f, 1.0f, 1.0f)
+                horizontalLineToRelative(10.0f)
+                curveToRelative(0.55f, 0.0f, 1.0f, -0.45f, 1.0f, -1.0f)
+                reflectiveCurveToRelative(-0.45f, -1.0f, -1.0f, -1.0f)
+                close()
+                moveTo(3.0f, 16.0f)
+                horizontalLineToRelative(6.0f)
+                curveToRelative(0.55f, 0.0f, 1.0f, -0.45f, 1.0f, -1.0f)
+                reflectiveCurveToRelative(-0.45f, -1.0f, -1.0f, -1.0f)
+                lineTo(3.0f, 14.0f)
+                curveToRelative(-0.55f, 0.0f, -1.0f, 0.45f, -1.0f, 1.0f)
+                reflectiveCurveToRelative(0.45f, 1.0f, 1.0f, 1.0f)
+                close()
+                moveTo(20.5f, 18.5f)
+                curveToRelative(-0.39f, 0.39f, -1.02f, 0.39f, -1.41f, 0.0f)
+                lineTo(17.0f, 16.41f)
+                lineToRelative(-2.09f, 2.09f)
+                curveToRelative(-0.39f, 0.39f, -1.02f, 0.39f, -1.41f, 0.0f)
+                curveToRelative(-0.39f, -0.39f, -0.39f, -1.02f, 0.0f, -1.41f)
+                lineTo(15.59f, 15.0f)
+                lineTo(13.5f, 12.91f)
+                curveToRelative(-0.39f, -0.39f, -0.39f, -1.02f, 0.0f, -1.41f)
+                curveToRelative(0.39f, -0.39f, 1.02f, -0.39f, 1.41f, 0.0f)
+                lineTo(17.0f, 13.59f)
+                lineToRelative(2.09f, -2.09f)
+                curveToRelative(0.39f, -0.39f, 1.02f, -0.39f, 1.41f, 0.0f)
+                curveToRelative(0.39f, 0.39f, 0.39f, 1.02f, 0.0f, 1.41f)
+                lineTo(18.41f, 15.0f)
+                lineToRelative(2.09f, 2.09f)
+                curveToRelative(0.39f, 0.39f, 0.39f, 1.02f, 0.0f, 1.41f)
+                close()
+            }
+        }
+        return _playlistRemove!!
+    }
+
+private var _playlistRemove: ImageVector? = null
 
 val Icons.AutoMirrored.Rounded.Sort: ImageVector
     get() {

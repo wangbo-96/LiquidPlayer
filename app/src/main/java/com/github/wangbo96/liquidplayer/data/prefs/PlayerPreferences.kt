@@ -42,6 +42,18 @@ enum class ResumePolicy {
 }
 
 /**
+ * 播放页退至后台（按 Home、切换应用或锁屏）时的默认行为。
+ */
+enum class BackgroundLeaveBehavior {
+    /** 暂停播放 */
+    PAUSE,
+    /** 返回桌面或切换应用时自动进入画中画 (PiP)，锁屏时自动暂停 */
+    AUTO_PIP,
+    /** 切出应用或锁屏时自动切换后台伴音并显示锁屏媒体控制 */
+    BACKGROUND_AUDIO
+}
+
+/**
  * 画面缩放比例模式。
  */
 enum class AspectRatioPreference {
@@ -185,7 +197,7 @@ data class PlayerPreferences(
     // 播放引擎与记忆行为
     val defaultDecoder: DecoderPreference = DecoderPreference.HARDWARE,
     val resumePolicy: ResumePolicy = ResumePolicy.ASK,
-    val autoPipEnabled: Boolean = true,
+    val backgroundLeaveBehavior: BackgroundLeaveBehavior = BackgroundLeaveBehavior.AUTO_PIP,
     val autoPlayNext: Boolean = true,
     /** true 时强制使用省电 SurfaceView；false 时按液态玻璃档位自适应 TextureView/SurfaceView */
     val powerSaveSurfaceView: Boolean = false,
@@ -196,8 +208,6 @@ data class PlayerPreferences(
     val savedBrightness: Float = -1f,
     val rememberAspectRatio: Boolean = true,
     val savedAspectRatio: AspectRatioPreference = AspectRatioPreference.FIT,
-    val rememberBackgroundPlay: Boolean = false,
-    val backgroundPlayEnabled: Boolean = false,
 
     // 播放页顶栏状态项
     val showTopBarClock: Boolean = true,

@@ -173,7 +173,7 @@ class VideoLibraryRepository(
     }
 
     /**
-     * 记录或更新单条视频的播放进度、播放次数与音轨/字幕记忆。
+     * 记录或更新单条视频的播放进度、播放次数、音轨/字幕记忆与画面缩放平移状态。
      */
     suspend fun recordPlaybackProgress(
         mediaKey: String,
@@ -187,7 +187,10 @@ class VideoLibraryRepository(
         audioTrackId: String? = null,
         subtitleUri: String? = null,
         subtitleTrackId: String? = null,
-        subtitleSyncOffsetMs: Long? = null
+        subtitleSyncOffsetMs: Long? = null,
+        zoomScale: Float? = null,
+        zoomOffsetX: Float? = null,
+        zoomOffsetY: Float? = null
     ) = withContext(Dispatchers.IO) {
         val existing = playHistoryDao.getByKey(mediaKey)
         val safePosition = positionMs.coerceAtLeast(0L)
@@ -197,6 +200,9 @@ class VideoLibraryRepository(
             incrementPlayCount -> existing.playCount + 1
             else -> existing.playCount.coerceAtLeast(1)
         }
+        val nextZoomScale = (zoomScale ?: existing?.zoomScale ?: 1.0f).coerceIn(0.5f, 4.0f)
+        val nextZoomOffsetX = if (nextZoomScale <= 1.0f) 0f else (zoomOffsetX ?: existing?.zoomOffsetX ?: 0f)
+        val nextZoomOffsetY = if (nextZoomScale <= 1.0f) 0f else (zoomOffsetY ?: existing?.zoomOffsetY ?: 0f)
 
         val updated = PlayHistoryEntity(
             mediaKey = mediaKey,
@@ -212,7 +218,10 @@ class VideoLibraryRepository(
             lastAudioTrackId = audioTrackId ?: existing?.lastAudioTrackId,
             lastSubtitleUri = subtitleUri ?: existing?.lastSubtitleUri,
             lastSubtitleTrackId = subtitleTrackId ?: existing?.lastSubtitleTrackId,
-            subtitleSyncOffsetMs = subtitleSyncOffsetMs ?: (existing?.subtitleSyncOffsetMs ?: 0L)
+            subtitleSyncOffsetMs = subtitleSyncOffsetMs ?: (existing?.subtitleSyncOffsetMs ?: 0L),
+            zoomScale = nextZoomScale,
+            zoomOffsetX = nextZoomOffsetX,
+            zoomOffsetY = nextZoomOffsetY
         )
         playHistoryDao.upsert(updated)
     }

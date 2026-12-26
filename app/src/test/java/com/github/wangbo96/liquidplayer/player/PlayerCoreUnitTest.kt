@@ -1,14 +1,18 @@
 package com.github.wangbo96.liquidplayer.player
 
+import com.github.wangbo96.liquidplayer.data.prefs.BackgroundLeaveBehavior
 import com.github.wangbo96.liquidplayer.data.prefs.GesturePreferences
+import com.github.wangbo96.liquidplayer.data.prefs.PlayerPreferencesRepository
 import com.github.wangbo96.liquidplayer.data.prefs.VerticalSwipeAction
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.model.AspectRatioMode
 import com.github.wangbo96.liquidplayer.design.model.PlayerGestureHintUi
+import com.github.wangbo96.liquidplayer.ui.PlayerLaunchRequest
 import com.github.wangbo96.liquidplayer.ui.toPlayerGestureConfig
 import com.github.wangbo96.liquidplayer.design.screen.shouldShowTransientSeekBar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.Charset
@@ -623,6 +627,63 @@ class PlayerCoreUnitTest {
     }
 
     @Test
+    fun `开启降低透明度无障碍开关时在全光学档位保留 TextureView 渲染磨砂背景且尊重省电与几何变换策略`() {
+        val defaultTransform = VideoTransformState()
+        // FullRefraction 且未开启省电 SurfaceView 时，开启降低透明度仍保留 TextureView + videoBackdrop 以渲染真实 32dp 磨砂视频柔光
+        assertTrue(
+            shouldUseTextureViewSurface(
+                glassRenderTier = GlassRenderTier.FullRefraction,
+                preferPowerSavingSurface = false,
+                transform = defaultTransform,
+                reduceTransparency = true,
+            )
+        )
+        // 显式开启省电 SurfaceView 且无画面变换时回退低功耗 SurfaceView
+        assertFalse(
+            shouldUseTextureViewSurface(
+                glassRenderTier = GlassRenderTier.FullRefraction,
+                preferPowerSavingSurface = true,
+                transform = defaultTransform,
+                reduceTransparency = true,
+            )
+        )
+        // Lightweight / Off 档位在无变换时使用省电 SurfaceView
+        assertFalse(
+            shouldUseTextureViewSurface(
+                glassRenderTier = GlassRenderTier.Lightweight,
+                preferPowerSavingSurface = false,
+                transform = defaultTransform,
+                reduceTransparency = true,
+            )
+        )
+        // 一旦启用水平镜像、缩放或平移，即使开启省电或轻量档位也强制升级 TextureView 确保几何变换生效
+        assertTrue(
+            shouldUseTextureViewSurface(
+                glassRenderTier = GlassRenderTier.FullRefraction,
+                preferPowerSavingSurface = true,
+                transform = VideoTransformState(isMirrored = true),
+                reduceTransparency = true,
+            )
+        )
+        assertTrue(
+            shouldUseTextureViewSurface(
+                glassRenderTier = GlassRenderTier.Lightweight,
+                preferPowerSavingSurface = true,
+                transform = VideoTransformState(scale = 1.8f),
+                reduceTransparency = true,
+            )
+        )
+        assertTrue(
+            shouldUseTextureViewSurface(
+                glassRenderTier = GlassRenderTier.Off,
+                preferPowerSavingSurface = true,
+                transform = VideoTransformState(scale = 1.2f, translationX = 32f),
+                reduceTransparency = true,
+            )
+        )
+    }
+
+    @Test
     fun `视频画面比例计算覆盖适应、填充、拉伸、原始及固定宽高比`() {
         // 2400x1080 宽屏容器播放 1920x1080（16:9）视频
         assertEquals(1920 to 1080, computeVideoViewportSize(2400, 1080, 1920, 1080, 1f, AspectRatioMode.Fit))
@@ -691,6 +752,395 @@ class PlayerCoreUnitTest {
                 isGestureSeeking = true,
                 durationMs = 0L,
             )
+        )
+    }
+
+    @Test
+    fun `旧版画中画与后台伴音双布尔偏好无损迁移至三选一退至后台策略`() {
+        // 新装默认：自动画中画
+        assertEquals(
+            BackgroundLeaveBehavior.AUTO_PIP,
+            PlayerPreferencesRepository.resolveLegacyBackgroundLeaveBehavior(
+                storedBehaviorRaw = null,
+                legacyAutoPipEnabled = null,
+                legacyRememberBackgroundPlay = null,
+                legacyBackgroundPlayEnabled = null,
+            ),
+        )
+        // 旧版曾同时开启自动画中画与后台伴音：优先迁移为后台伴音，修复历史冲突
+        assertEquals(
+            BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+            PlayerPreferencesRepository.resolveLegacyBackgroundLeaveBehavior(
+                storedBehaviorRaw = null,
+                legacyAutoPipEnabled = true,
+                legacyRememberBackgroundPlay = true,
+                legacyBackgroundPlayEnabled = true,
+            ),
+        )
+        // 旧版关闭自动画中画且未开启后台伴音：迁移为暂停
+        assertEquals(
+            BackgroundLeaveBehavior.PAUSE,
+            PlayerPreferencesRepository.resolveLegacyBackgroundLeaveBehavior(
+                storedBehaviorRaw = null,
+                legacyAutoPipEnabled = false,
+                legacyRememberBackgroundPlay = false,
+                legacyBackgroundPlayEnabled = false,
+            ),
+        )
+        // 已写入新枚举键时始终以新键为准
+        assertEquals(
+            BackgroundLeaveBehavior.PAUSE,
+            PlayerPreferencesRepository.resolveLegacyBackgroundLeaveBehavior(
+                storedBehaviorRaw = BackgroundLeaveBehavior.PAUSE.name,
+                legacyAutoPipEnabled = true,
+                legacyRememberBackgroundPlay = true,
+                legacyBackgroundPlayEnabled = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `退至后台行为在画中画、后台伴音、返回退出、文件选择、关闭小窗与私密视频下决策准确`() {
+        // 1. 自动画中画与后台伴音严格互斥，且打开系统文件选择器时屏蔽自动 PiP
+        assertTrue(
+            shouldEnableAutoPip(
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPlaybackActive = true,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+            )
+        )
+        assertFalse(
+            shouldEnableAutoPip(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isPlaybackActive = true,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+            )
+        )
+        assertFalse(
+            shouldEnableAutoPip(
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPlaybackActive = true,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = true,
+            )
+        )
+
+        // 2. 后台伴音模式下切应用或锁屏进入后台伴音；按返回键、选字幕、暂停态与私密视频一律暂停
+        assertEquals(
+            PlayerStopAction.ENTER_BACKGROUND_AUDIO,
+            resolvePlayerStopAction(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isAlreadyInBackgroundAudioMode = false,
+                isFinishing = false,
+                isLaunchingSystemPicker = false,
+                hasEnteredPipSinceLastResume = false,
+                isScreenInteractive = true,
+                isPrivateVideo = false,
+                isPlaybackActive = true,
+            ),
+        )
+        assertEquals(
+            PlayerStopAction.ENTER_BACKGROUND_AUDIO,
+            resolvePlayerStopAction(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isAlreadyInBackgroundAudioMode = false,
+                isFinishing = false,
+                isLaunchingSystemPicker = false,
+                hasEnteredPipSinceLastResume = false,
+                isScreenInteractive = false,
+                isPrivateVideo = false,
+                isPlaybackActive = true,
+            ),
+        )
+        // 返回键退出（isFinishing）-> 暂停
+        assertEquals(
+            PlayerStopAction.PAUSE,
+            resolvePlayerStopAction(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isAlreadyInBackgroundAudioMode = false,
+                isFinishing = true,
+                isLaunchingSystemPicker = false,
+                hasEnteredPipSinceLastResume = false,
+                isScreenInteractive = true,
+                isPrivateVideo = false,
+                isPlaybackActive = true,
+            ),
+        )
+        // 导入字幕/字体打开 SAF -> 暂停而非误入后台伴音
+        assertEquals(
+            PlayerStopAction.PAUSE,
+            resolvePlayerStopAction(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isAlreadyInBackgroundAudioMode = false,
+                isFinishing = false,
+                isLaunchingSystemPicker = true,
+                hasEnteredPipSinceLastResume = false,
+                isScreenInteractive = true,
+                isPrivateVideo = false,
+                isPlaybackActive = true,
+            ),
+        )
+        // 私密保险箱视频 -> 禁止进入公开后台伴音
+        assertEquals(
+            PlayerStopAction.PAUSE,
+            resolvePlayerStopAction(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isAlreadyInBackgroundAudioMode = false,
+                isFinishing = false,
+                isLaunchingSystemPicker = false,
+                hasEnteredPipSinceLastResume = false,
+                isScreenInteractive = true,
+                isPrivateVideo = true,
+                isPlaybackActive = true,
+            ),
+        )
+        // 手动关闭画中画小窗（亮屏状态触发 onStop）-> 暂停，绝不反手进后台伴音
+        assertEquals(
+            PlayerStopAction.PAUSE,
+            resolvePlayerStopAction(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isAlreadyInBackgroundAudioMode = false,
+                isFinishing = false,
+                isLaunchingSystemPicker = false,
+                hasEnteredPipSinceLastResume = true,
+                isScreenInteractive = true,
+                isPrivateVideo = false,
+                isPlaybackActive = true,
+            ),
+        )
+        // 自动画中画模式下直接锁屏 -> 暂停
+        assertEquals(
+            PlayerStopAction.PAUSE,
+            resolvePlayerStopAction(
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isAlreadyInBackgroundAudioMode = false,
+                isFinishing = false,
+                isLaunchingSystemPicker = false,
+                hasEnteredPipSinceLastResume = false,
+                isScreenInteractive = false,
+                isPrivateVideo = false,
+                isPlaybackActive = true,
+            ),
+        )
+        // 前台预热检查：私密视频或返回中绝不预热服务
+        assertTrue(
+            shouldPrepareBackgroundAudioOnLeave(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isFinishing = false,
+                isInPipMode = false,
+                isPrivateVideo = false,
+                isPlaybackActive = true,
+            )
+        )
+        assertFalse(
+            shouldPrepareBackgroundAudioOnLeave(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isFinishing = false,
+                isInPipMode = false,
+                isPrivateVideo = true,
+                isPlaybackActive = true,
+            )
+        )
+    }
+
+    @Test
+    fun `连续两次后台恢复启动请求拥有独立序号避免被 StateFlow 去重吞掉`() {
+        val first = PlayerLaunchRequest(
+            queue = emptyList(),
+            startIndex = 0,
+            isPrivateVideo = false,
+            resumeActiveBackgroundSession = true,
+        )
+        val second = PlayerLaunchRequest(
+            queue = emptyList(),
+            startIndex = 0,
+            isPrivateVideo = false,
+            resumeActiveBackgroundSession = true,
+        )
+        assertNotEquals(first, second)
+        assertTrue(second.requestId > first.requestId)
+    }
+
+    @Test
+    fun `切出自动画中画或自动后台伴音返回前台时拉回播放页而手动模式不误回弹`() {
+        // 自动进入画中画后从桌面/最近任务返回：应自动拉回播放页并关闭画中画
+        assertTrue(
+            shouldAutoResumePlayerOnMainForeground(
+                isBackgroundAudioMode = false,
+                hasCurrentItem = true,
+                backgroundEntrySource = null,
+                isInPipMode = true,
+                shouldResumePipOnMainForeground = true,
+            )
+        )
+        // 刚点击播放页手动画中画按钮露出主界面：不回弹
+        assertFalse(
+            shouldAutoResumePlayerOnMainForeground(
+                isBackgroundAudioMode = false,
+                hasCurrentItem = true,
+                backgroundEntrySource = null,
+                isInPipMode = true,
+                shouldResumePipOnMainForeground = false,
+            )
+        )
+        // 画中画已关闭后返回：留在主界面
+        assertFalse(
+            shouldAutoResumePlayerOnMainForeground(
+                isBackgroundAudioMode = false,
+                hasCurrentItem = true,
+                backgroundEntrySource = null,
+                isInPipMode = false,
+                shouldResumePipOnMainForeground = false,
+            )
+        )
+        // 自动后台伴音兜底拉回播放页
+        assertTrue(
+            shouldAutoResumePlayerOnMainForeground(
+                isBackgroundAudioMode = true,
+                hasCurrentItem = true,
+                backgroundEntrySource = BackgroundAudioEntrySource.AUTO_LEAVE,
+                isInPipMode = false,
+                shouldResumePipOnMainForeground = false,
+            )
+        )
+        // 手动点击「后台听音」留在主界面控制底部浮条
+        assertFalse(
+            shouldAutoResumePlayerOnMainForeground(
+                isBackgroundAudioMode = true,
+                hasCurrentItem = true,
+                backgroundEntrySource = BackgroundAudioEntrySource.MANUAL_IN_APP,
+                isInPipMode = false,
+                shouldResumePipOnMainForeground = false,
+            )
+        )
+        // 无当前视频时不触发拉回
+        assertFalse(
+            shouldAutoResumePlayerOnMainForeground(
+                isBackgroundAudioMode = false,
+                hasCurrentItem = false,
+                backgroundEntrySource = BackgroundAudioEntrySource.AUTO_LEAVE,
+                isInPipMode = true,
+                shouldResumePipOnMainForeground = true,
+            )
+        )
+    }
+
+    @Test
+    fun `播放页返回退出时在 onPause 阶段立即停声而后台听音与切后台不误停`() {
+        // 正常返回退出（isFinishing = true）-> 立即暂停停声
+        assertTrue(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = true,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+            )
+        )
+        // 手动点击「后台听音」主动 finish -> 保持声音继续在后台播放
+        assertFalse(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = true,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = true,
+            )
+        )
+        // 配置变更重建 -> 不误停
+        assertFalse(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = true,
+                isChangingConfigurations = true,
+                isSwitchingToBackgroundAudio = false,
+            )
+        )
+        // 按 Home / 画中画 / 锁屏切后台（isFinishing = false）-> 交由 onStop 策略处理
+        assertFalse(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+            )
+        )
+    }
+
+    @Test
+    fun `双指缩放与平移支持按归一化比例跨视口尺寸记忆与恢复`() {
+        val controller = PlayerGestureController()
+        // 在 1000x500 视口下放大到 2.0x 并向右平移 200px、向上平移 100px
+        controller.onPinchZoomAndPan(
+            zoomFactor = 2.0f,
+            panX = 200f,
+            panY = -100f,
+            viewportWidth = 1000f,
+            viewportHeight = 500f,
+        )
+
+        val exported = controller.exportNormalizedTransform(
+            viewportWidth = 1000f,
+            viewportHeight = 500f,
+        )
+        requireNotNull(exported)
+        assertEquals(2.0f, exported.first, 0.001f)
+        assertEquals(0.2f, exported.second, 0.001f)
+        assertEquals(-0.2f, exported.third, 0.001f)
+
+        // 在 2000x1000 视口下恢复，应等比映射为 400px 与 -200px
+        val restoredController = PlayerGestureController()
+        restoredController.applyNormalizedTransform(
+            scale = exported.first,
+            normalizedOffsetX = exported.second,
+            normalizedOffsetY = exported.third,
+            viewportWidth = 2000f,
+            viewportHeight = 1000f,
+        )
+        assertEquals(2.0f, restoredController.state.value.transform.scale, 0.001f)
+        assertEquals(400f, restoredController.state.value.transform.translationX, 0.1f)
+        assertEquals(-200f, restoredController.state.value.transform.translationY, 0.1f)
+
+        // 缩小至 1.0x 以下时自动归零平移偏移
+        restoredController.applyNormalizedTransform(
+            scale = 0.8f,
+            normalizedOffsetX = 0.3f,
+            normalizedOffsetY = -0.3f,
+            viewportWidth = 2000f,
+            viewportHeight = 1000f,
+        )
+        assertEquals(0.8f, restoredController.state.value.transform.scale, 0.001f)
+        assertEquals(0f, restoredController.state.value.transform.translationX, 0.001f)
+        assertEquals(0f, restoredController.state.value.transform.translationY, 0.001f)
+    }
+
+    @Test
+    fun `放大状态下视口尚未测量时不导出缩放偏移以防误覆盖已保存位置`() {
+        val controller = PlayerGestureController()
+        controller.onPinchZoomAndPan(
+            zoomFactor = 2.5f,
+            panX = 120f,
+            panY = 80f,
+            viewportWidth = 1000f,
+            viewportHeight = 500f,
+        )
+        assertEquals(
+            null,
+            controller.exportNormalizedTransform(viewportWidth = 0f, viewportHeight = 500f),
         )
     }
 }

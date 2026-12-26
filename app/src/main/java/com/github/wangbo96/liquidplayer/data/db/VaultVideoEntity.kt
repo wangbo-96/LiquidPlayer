@@ -50,5 +50,11 @@ data class VaultVideoEntity(
     /** 所属保险箱文件夹 ID；为空表示直接存放在保险箱根目录 */
     val folderId: String? = null,
     /** 隐藏文件的实际绝对路径（对齐 Arc Player）；为空时按旧版 `filesDir/vault/<encryptedFileName>` 解析 */
-    val storagePath: String = ""
+    val storagePath: String = "",
+    /** 该私密视频上次双指缩放比例（0.5 - 4.0） */
+    val zoomScale: Float = 1.0f,
+    /** 该私密视频上次画面水平平移归一化偏移（相对视口宽度） */
+    val zoomOffsetX: Float = 0f,
+    /** 该私密视频上次画面垂直平移归一化偏移（相对视口高度） */
+    val zoomOffsetY: Float = 0f
 )

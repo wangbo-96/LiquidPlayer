@@ -3,17 +3,27 @@ package com.github.wangbo96.liquidplayer
 import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.MediaStore
 import android.util.Rational
+import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.WindowManager
@@ -57,7 +67,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import com.github.wangbo96.liquidplayer.data.prefs.BackgroundLeaveBehavior
 import com.github.wangbo96.liquidplayer.data.prefs.PlayerPreferences
 import com.github.wangbo96.liquidplayer.data.prefs.ResumePolicy
 import com.github.wangbo96.liquidplayer.design.components.LiquidAlertResult
@@ -81,14 +93,23 @@ import com.github.wangbo96.liquidplayer.design.screen.SubtitleStyleSheet
 import com.github.wangbo96.liquidplayer.design.theme.DarkMode
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
+import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidAccessibility
+import com.github.wangbo96.liquidplayer.player.BackgroundAudioEntrySource
 import com.github.wangbo96.liquidplayer.player.GestureIndicator
 import com.github.wangbo96.liquidplayer.player.LiquidPlayerController
 import com.github.wangbo96.liquidplayer.player.PlaybackQueueItem
 import com.github.wangbo96.liquidplayer.player.PlayerGestureCallbacks
 import com.github.wangbo96.liquidplayer.player.PlayerGestureController
+import com.github.wangbo96.liquidplayer.player.PlayerStopAction
 import com.github.wangbo96.liquidplayer.player.SubtitleSourceMode
 import com.github.wangbo96.liquidplayer.player.SystemBrightnessVolumeHelper
+import com.github.wangbo96.liquidplayer.player.VideoPlaybackService
 import com.github.wangbo96.liquidplayer.player.VideoPlayerSurface
+import com.github.wangbo96.liquidplayer.player.resolvePlayerStopAction
+import com.github.wangbo96.liquidplayer.player.shouldEnableAutoPip
+import com.github.wangbo96.liquidplayer.player.shouldPauseImmediatelyOnPause
+import com.github.wangbo96.liquidplayer.player.shouldPrepareBackgroundAudioOnLeave
+import com.github.wangbo96.liquidplayer.player.shouldUseTextureViewSurface
 import com.github.wangbo96.liquidplayer.ui.PlayerLaunchContract
 import com.github.wangbo96.liquidplayer.ui.PlayerLaunchRequest
 import com.github.wangbo96.liquidplayer.ui.toDataAspectRatio
@@ -103,14 +124,20 @@ import com.github.wangbo96.liquidplayer.vault.VaultCipherDataSource
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -136,9 +163,21 @@ class PlayerActivity : FragmentActivity() {
     // 活跃视频承载视图引用（供截帧使用）
     private var activeTextureView: TextureView? = null
     private var activeSurfaceView: SurfaceView? = null
+    private var isCapturingScreenshot: Boolean = false
 
-    // 标记主动进入后台伴音模式，避免 onUserLeaveHint/onStop 误暂停或误进 PiP
+    // 当前活跃的手势控制器与视口尺寸（供生命周期落盘时同步保存单视频缩放与位置）
+    private var activeGestureController: PlayerGestureController? = null
+    private var activeViewportSize: IntSize = IntSize.Zero
+    private var pendingZoomRestoreMediaId: String? = null
+
+    // 退至后台与画中画生命周期同步状态（禁止在 onStop 里异步读 DataStore 引发竞态或 Android 12+ 后台起服受限）
+    private val isLaunchingSystemPickerState = mutableStateOf(false)
     private var isSwitchingToBackgroundAudio: Boolean = false
+    private var isEnteringManualPip: Boolean = false
+    private var pendingAutoBackgroundAudio: Boolean = false
+    private var pendingManualBackgroundAudioAfterPermission: Boolean = false
+    private var hasEnteredPipSinceLastResume: Boolean = false
+    private var latestBackgroundBehavior: BackgroundLeaveBehavior = BackgroundLeaveBehavior.AUTO_PIP
     private var latestAutoPipAllowed: Boolean = false
     private var latestFolderPathsById: Map<String, String> = emptyMap()
 
@@ -149,6 +188,7 @@ class PlayerActivity : FragmentActivity() {
     private val externalSubtitlePickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
+        isLaunchingSystemPickerState.value = false
         if (uri != null) {
             runCatching {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -160,6 +200,7 @@ class PlayerActivity : FragmentActivity() {
     private val customFontPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
+        isLaunchingSystemPickerState.value = false
         if (uri != null) {
             onCustomFontPicked?.invoke(uri)
         }
@@ -167,7 +208,13 @@ class PlayerActivity : FragmentActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* 后台通知权限可选，不阻断后台听音 */ }
+    ) {
+        isLaunchingSystemPickerState.value = false
+        if (pendingManualBackgroundAudioAfterPermission) {
+            pendingManualBackgroundAudioAfterPermission = false
+            switchToManualBackgroundAudioAndFinish()
+        }
+    }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -190,13 +237,23 @@ class PlayerActivity : FragmentActivity() {
         brightnessVolumeHelper = SystemBrightnessVolumeHelper(this)
         hideSystemBars()
 
-        val initialRequest = resolveOrFallbackLaunchRequest(intent)
+        val initialRequest = resolveOrFallbackLaunchRequest(
+            intent = intent,
+            isActivityRecreation = savedInstanceState != null,
+        )
         if (initialRequest == null) {
             finish()
             return
         }
         applyPrivatePrivacyGuard(initialRequest)
         launchRequestFlow.value = initialRequest
+
+        // 尽早将退至后台策略同步到内存，确保 onUserLeaveHint / onPause / onStop 全程同步无延迟读取
+        lifecycleScope.launch {
+            container.preferencesRepository.preferencesFlow.collect { prefs ->
+                latestBackgroundBehavior = prefs.backgroundLeaveBehavior
+            }
+        }
 
         ContextCompat.registerReceiver(
             this,
@@ -219,18 +276,57 @@ class PlayerActivity : FragmentActivity() {
         launchRequestFlow.value = nextRequest
     }
 
+    override fun onStart() {
+        super.onStart()
+        // 切回前台时立即恢复视频 Surface 绑定并摘除后台通知，避免从桌面/最近任务/锁屏返回后黑屏
+        restoreForegroundVideoIfNeeded()
+    }
+
     override fun onResume() {
         super.onResume()
         isSwitchingToBackgroundAudio = false
+        isEnteringManualPip = false
+        hasEnteredPipSinceLastResume = false
+        if (!isInPipModeState.value) {
+            container.playerSessionStore.clearPipSessionState()
+        }
+        if (!pendingManualBackgroundAudioAfterPermission) {
+            isLaunchingSystemPickerState.value = false
+        }
+        restoreForegroundVideoIfNeeded()
         hideSystemBars()
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        val controller = container.playerSessionStore.getControllerOrNull()
+        val isPlaybackActive = controller?.isPlaybackActiveForBackground() == true
+
         // Android 8-11 依赖 onUserLeaveHint 触发自动画中画；Android 12+ 同时配置了 setAutoEnterEnabled
         if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
-            if (latestAutoPipAllowed && !isSwitchingToBackgroundAudio && !isInPipModeState.value) {
+            if (latestAutoPipAllowed &&
+                !isSwitchingToBackgroundAudio &&
+                !isLaunchingSystemPickerState.value &&
+                !isInPipModeState.value
+            ) {
                 enterPipModeInternal()
+                return
+            }
+        }
+
+        // 在播放页仍处前台时预热媒体服务，确保 Android 12+ 切出后台伴音时前台服务稳定拉起
+        if (shouldPrepareBackgroundAudioOnLeave(
+                behavior = latestBackgroundBehavior,
+                isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
+                isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+                isFinishing = isFinishing,
+                isInPipMode = isInPipModeState.value,
+                isPrivateVideo = isCurrentSessionPrivate(controller),
+                isPlaybackActive = isPlaybackActive,
+            )
+        ) {
+            if (container.playerSessionStore.prepareBackgroundAudioService(this)) {
+                pendingAutoBackgroundAudio = true
             }
         }
     }
@@ -241,7 +337,22 @@ class PlayerActivity : FragmentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState.value = isInPictureInPictureMode
-        if (!isInPictureInPictureMode) {
+        if (isInPictureInPictureMode) {
+            val manualEntry = isEnteringManualPip
+            isEnteringManualPip = false
+            hasEnteredPipSinceLastResume = true
+            container.playerSessionStore.onPlayerPipModeChanged(
+                inPipMode = true,
+                isManualEntry = manualEntry,
+            )
+            return
+        }
+        isEnteringManualPip = false
+        container.playerSessionStore.onPlayerPipModeChanged(inPipMode = false)
+        // 用户点击画中画关闭按钮（而非还原全屏）时，Activity 已处于 CREATED，立即暂停避免继续发声
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            container.playerSessionStore.getControllerOrNull()?.pause()
+        } else {
             hideSystemBars()
         }
     }
@@ -249,47 +360,88 @@ class PlayerActivity : FragmentActivity() {
     override fun onPause() {
         super.onPause()
         val controller = container.playerSessionStore.getControllerOrNull()
-        if (controller?.state?.value?.isScrubbing == true) {
+        if (shouldPauseImmediatelyOnPause(
+                isFinishing = isFinishing,
+                isChangingConfigurations = isChangingConfigurations,
+                isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
+            )
+        ) {
+            pausePlaybackImmediatelyForExit()
+        } else if (controller?.state?.value?.isScrubbing == true) {
             controller.endScrubbing(commit = true)
         }
         persistProgressSyncAsync(incrementPlayCount = false)
+
+        // 直接按电源键锁屏不触发 onUserLeaveHint，在尚处前台的 onPause 中预热后台伴音服务
+        if (!isScreenInteractive() &&
+            shouldPrepareBackgroundAudioOnLeave(
+                behavior = latestBackgroundBehavior,
+                isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
+                isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+                isFinishing = isFinishing,
+                isInPipMode = isInPipModeState.value,
+                isPrivateVideo = isCurrentSessionPrivate(controller),
+                isPlaybackActive = controller?.isPlaybackActiveForBackground() == true,
+            )
+        ) {
+            if (container.playerSessionStore.prepareBackgroundAudioService(this)) {
+                pendingAutoBackgroundAudio = true
+            }
+        }
     }
 
     override fun onStop() {
         super.onStop()
         persistProgressSyncAsync(incrementPlayCount = false)
-        if (isChangingConfigurations || isInPipModeState.value || isSwitchingToBackgroundAudio) {
-            return
-        }
         val controller = container.playerSessionStore.getControllerOrNull() ?: return
-        if (controller.state.value.isBackgroundAudioMode) {
-            return
-        }
-        if (isFinishing) {
-            // 用户按返回键主动退出播放页（非点按“后台听音”），立即暂停避免误进后台伴音
-            controller.pause()
-            return
-        }
-        // 非主动退出场景（如按 Home 键）：若用户开启了自动后台伴音且正在播放则无缝续播，否则暂停释放焦点
-        val finishingAtStop = isFinishing
-        lifecycleScope.launch {
-            val prefs = container.preferencesRepository.getCurrentPreferences()
-            if (!finishingAtStop &&
-                prefs.rememberBackgroundPlay &&
-                prefs.backgroundPlayEnabled &&
-                controller.state.value.isPlaying
-            ) {
-                container.playerSessionStore.enterBackgroundAudioMode(this@PlayerActivity)
-            } else {
+        val stopAction = resolvePlayerStopAction(
+            behavior = latestBackgroundBehavior,
+            isChangingConfigurations = isChangingConfigurations,
+            isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
+            isAlreadyInBackgroundAudioMode = controller.state.value.isBackgroundAudioMode,
+            isFinishing = isFinishing,
+            isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+            hasEnteredPipSinceLastResume = hasEnteredPipSinceLastResume,
+            isScreenInteractive = isScreenInteractive(),
+            isPrivateVideo = isCurrentSessionPrivate(controller),
+            isPlaybackActive = controller.isPlaybackActiveForBackground(),
+        )
+        when (stopAction) {
+            PlayerStopAction.KEEP_AS_IS -> Unit
+            PlayerStopAction.ENTER_BACKGROUND_AUDIO -> {
+                pendingAutoBackgroundAudio = false
+                val entered = container.playerSessionStore.enterBackgroundAudioMode(
+                    context = this,
+                    entrySource = BackgroundAudioEntrySource.AUTO_LEAVE,
+                )
+                if (!entered) {
+                    controller.pause()
+                }
+            }
+            PlayerStopAction.PAUSE -> {
                 controller.pause()
+                // 亮屏状态下于画中画内进入 onStop 说明用户手动关闭了 PiP 小窗，立即清理 PiP 会话标记；
+                // 锁屏息屏时 PiP 窗口在解锁后仍悬浮于桌面，保留标记以便返回前台时关闭 PiP 回到播放页。
+                if (hasEnteredPipSinceLastResume && isScreenInteractive()) {
+                    container.playerSessionStore.clearPipSessionState()
+                }
+                if (pendingAutoBackgroundAudio || controller.state.value.isBackgroundAudioMode) {
+                    pendingAutoBackgroundAudio = false
+                    container.playerSessionStore.exitBackgroundAudioMode(this)
+                }
             }
         }
     }
 
     override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            container.playerSessionStore.clearPipSessionState()
+        }
         runCatching { unregisterReceiver(batteryReceiver) }
         activeTextureView = null
         activeSurfaceView = null
+        activeGestureController = null
+        pendingZoomRestoreMediaId = null
         super.onDestroy()
     }
 
@@ -310,6 +462,14 @@ class PlayerActivity : FragmentActivity() {
         val gestureController = remember {
             PlayerGestureController(prefs.gestures.toPlayerGestureConfig())
         }
+        DisposableEffect(gestureController) {
+            activeGestureController = gestureController
+            onDispose {
+                if (activeGestureController === gestureController) {
+                    activeGestureController = null
+                }
+            }
+        }
 
         val playerState by controller.state.collectAsState()
         val gestureState by gestureController.state.collectAsState()
@@ -329,9 +489,47 @@ class PlayerActivity : FragmentActivity() {
         var showDlnaSheet by remember { mutableStateOf(false) }
         var currentClockText by remember { mutableStateOf(formatCurrentClock()) }
         var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+        var pendingZoomRestore by remember { mutableStateOf<PendingZoomRestore?>(null) }
 
         val isPrivateVideo = isPrivateSessionState.value ||
             (playerState.currentItem?.uri?.let(VaultCipherDataSource::isVaultUri) == true)
+
+        // 切换视频（含首次打开、上一集/下一集、自动连播）时自动加载该视频记忆的缩放比例与画面位置
+        val currentMediaId = playerState.currentItem?.id
+        val currentMediaUri = playerState.currentItem?.uri
+        LaunchedEffect(currentMediaId, currentMediaUri) {
+            val item = playerState.currentItem
+            if (item == null) {
+                pendingZoomRestore = null
+                pendingZoomRestoreMediaId = null
+                return@LaunchedEffect
+            }
+            val savedTransform = loadSavedZoomTransform(item, isPrivateVideo)
+            if (savedTransform != null && abs(savedTransform.scale - 1.0f) > 0.001f) {
+                pendingZoomRestoreMediaId = item.id
+                pendingZoomRestore = savedTransform
+            } else {
+                pendingZoomRestore = null
+                pendingZoomRestoreMediaId = null
+                gestureController.resetTransform()
+            }
+        }
+
+        // 待视口完成测量后再按归一化偏移精确恢复缩放与位置，避免横竖屏差异导致越界
+        LaunchedEffect(pendingZoomRestore, viewportSize, currentMediaId) {
+            val pending = pendingZoomRestore ?: return@LaunchedEffect
+            if (pending.mediaId != currentMediaId) return@LaunchedEffect
+            if (viewportSize.width <= 0 || viewportSize.height <= 0) return@LaunchedEffect
+            gestureController.applyNormalizedTransform(
+                scale = pending.scale,
+                normalizedOffsetX = pending.offsetX,
+                normalizedOffsetY = pending.offsetY,
+                viewportWidth = viewportSize.width.toFloat(),
+                viewportHeight = viewportSize.height.toFloat(),
+            )
+            pendingZoomRestore = null
+            pendingZoomRestoreMediaId = null
+        }
 
         // 实时同步手势配置、自动连播、字幕偏移、自定义字体与记住的画面比例/亮度
         LaunchedEffect(prefs.gestures) {
@@ -438,8 +636,16 @@ class PlayerActivity : FragmentActivity() {
             }
         }
 
-        // 同步系统画中画（PiP）参数与 Android 12+ 自动进画中画开关
-        val canAutoPip = prefs.autoPipEnabled && playerState.isPlaying && !isSwitchingToBackgroundAudio
+        // 同步系统画中画（PiP）参数与 Android 12+ 自动进画中画开关（与后台伴音严格互斥）
+        LaunchedEffect(prefs.backgroundLeaveBehavior) {
+            latestBackgroundBehavior = prefs.backgroundLeaveBehavior
+        }
+        val canAutoPip = shouldEnableAutoPip(
+            behavior = prefs.backgroundLeaveBehavior,
+            isPlaybackActive = playerState.isPlaying,
+            isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
+            isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+        )
         LaunchedEffect(canAutoPip, playerState.videoWidth, playerState.videoHeight) {
             latestAutoPipAllowed = canAutoPip
             updateSystemPipParams(
@@ -456,15 +662,12 @@ class PlayerActivity : FragmentActivity() {
             val currentPrefs = container.preferencesRepository.getCurrentPreferences()
 
             if (request.resumeActiveBackgroundSession) {
-                container.playerSessionStore.exitBackgroundAudioMode()
-                if (!controller.state.value.isPlaying) {
-                    controller.play()
-                }
+                container.playerSessionStore.exitBackgroundAudioMode(this@PlayerActivity)
                 return@LaunchedEffect
             }
 
             if (request.queue.isEmpty()) return@LaunchedEffect
-            container.playerSessionStore.exitBackgroundAudioMode()
+            container.playerSessionStore.exitBackgroundAudioMode(this@PlayerActivity)
 
             // 应用默认解码器与记忆倍速
             controller.switchDecoderMode(currentPrefs.defaultDecoder.toUiDecoderMode())
@@ -485,6 +688,8 @@ class PlayerActivity : FragmentActivity() {
 
             val hasMeaningfulResume = savedPositionMs > 3_000L &&
                 (savedHistory?.completed != true)
+
+            if (isFinishing || isDestroyed) return@LaunchedEffect
 
             when {
                 !hasMeaningfulResume || currentPrefs.resumePolicy == ResumePolicy.ALWAYS_RESTART -> {
@@ -520,6 +725,7 @@ class PlayerActivity : FragmentActivity() {
                         confirmLabel = getString(R.string.action_resume),
                         dismissLabel = getString(R.string.action_restart),
                     )
+                    if (isFinishing || isDestroyed) return@LaunchedEffect
                     if (choice == LiquidAlertResult.Confirmed) {
                         controller.seekTo(savedPositionMs)
                     } else {
@@ -724,7 +930,9 @@ class PlayerActivity : FragmentActivity() {
             controlsVisible = controlsVisible,
         )
 
-        BackHandler(enabled = showSubtitleStyleSheet || showDlnaSheet || gestureState.isLocked) {
+        // 位于子组件（工具抽屉、字幕样式、弹窗）之前的根返回拦截：
+        // 无覆盖层与锁屏拦截时直接走立即停声退出，避免系统退场动画期间继续发声
+        BackHandler(enabled = !isInPipModeState.value) {
             when {
                 showSubtitleStyleSheet -> showSubtitleStyleSheet = false
                 showDlnaSheet -> {
@@ -735,15 +943,29 @@ class PlayerActivity : FragmentActivity() {
                     controlsVisible = true
                     toastHostState.enqueue("屏幕已锁定，请点击左侧锁图标解锁")
                 }
+                else -> exitPlayerImmediately()
             }
         }
 
         LiquidPlayerTheme(
             darkMode = DarkMode.ForceDark,
             glassRenderTier = prefs.glassTier.toUiGlassTier(),
+            isPlayerScreen = true,
         ) {
             val resolvedTier = LocalGlassRenderTier.current
-            val videoBackdrop = if (resolvedTier.usesRealtimeBackdrop) rememberLayerBackdrop() else null
+            val reduceTransparency = LocalLiquidAccessibility.current.reduceTransparency
+            val useTextureSurface = shouldUseTextureViewSurface(
+                glassRenderTier = resolvedTier,
+                preferPowerSavingSurface = prefs.powerSaveSurfaceView,
+                transform = gestureState.transform,
+                reduceTransparency = reduceTransparency,
+            )
+            // FullRefraction 且未开启极致省电 SurfaceView 时，即使开启“降低透明度”也保持实时 videoBackdrop 以渲染真实 32dp 磨砂视频柔光
+            val videoBackdrop = if (resolvedTier.usesRealtimeBackdrop && useTextureSurface) {
+                rememberLayerBackdrop()
+            } else {
+                null
+            }
             val playerBackdrop: Backdrop = videoBackdrop ?: emptyBackdrop()
             val density = LocalDensity.current
             val hapticFeedback = LocalHapticFeedback.current
@@ -756,7 +978,10 @@ class PlayerActivity : FragmentActivity() {
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
-                    .onSizeChanged { viewportSize = it },
+                    .onSizeChanged {
+                        viewportSize = it
+                        activeViewportSize = it
+                    },
             ) {
                 // Layer 0：自适应 TextureView（实时光学折射）/ SurfaceView（省电）视频画面
                 VideoPlayerSurface(
@@ -786,6 +1011,9 @@ class PlayerActivity : FragmentActivity() {
                                     hapticFeedback = hapticFeedback,
                                     gestureController = gestureController,
                                     callbacks = gestureCallbacks,
+                                    onPinchCommit = {
+                                        persistProgressSyncAsync(incrementPlayCount = false)
+                                    },
                                 )
                             },
                     )
@@ -798,8 +1026,7 @@ class PlayerActivity : FragmentActivity() {
                         playerBackdrop = playerBackdrop,
                         callbacks = PlayerHudCallbacks(
                             onBackClick = {
-                                persistProgressSyncAsync(incrementPlayCount = false)
-                                finish()
+                                exitPlayerImmediately()
                             },
                             onTogglePlayPause = {
                                 controller.togglePlayPause()
@@ -854,20 +1081,32 @@ class PlayerActivity : FragmentActivity() {
                                 interactionNonce++
                             },
                             onEnterPip = {
+                                isEnteringManualPip = true
                                 if (!enterPipModeInternal()) {
+                                    isEnteringManualPip = false
                                     toastHostState.enqueue("当前设备不支持系统画中画模式")
                                 }
                             },
                             onSwitchBackgroundAudio = {
-                                requestNotificationPermissionIfNeeded()
-                                isSwitchingToBackgroundAudio = true
-                                if (prefs.rememberBackgroundPlay) {
-                                    coroutineScope.launch {
-                                        container.preferencesRepository.setBackgroundPlayEnabled(true)
-                                    }
+                                if (isPrivateVideo) {
+                                    toastHostState.enqueue(
+                                        "私密保险箱视频受隐私保护，不支持后台伴音播放",
+                                        LiquidToastDuration.Long,
+                                    )
+                                } else if (!hasNotificationPermission() &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                                ) {
+                                    // 先请求通知权限后再关闭播放页，避免 finish() 立刻打断系统权限弹窗
+                                    pendingManualBackgroundAudioAfterPermission = true
+                                    disableAutoPipForSystemTransition(
+                                        videoWidth = playerState.videoWidth,
+                                        videoHeight = playerState.videoHeight,
+                                    )
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    switchToManualBackgroundAudioAndFinish()
                                 }
-                                container.playerSessionStore.enterBackgroundAudioMode(this@PlayerActivity)
-                                finish()
+                                interactionNonce++
                             },
                             onToggleScreenLock = {
                                 if (controller.state.value.isScrubbing) {
@@ -913,7 +1152,10 @@ class PlayerActivity : FragmentActivity() {
                                 interactionNonce++
                             },
                             onResetZoom = {
+                                pendingZoomRestore = null
+                                pendingZoomRestoreMediaId = null
                                 gestureController.resetTransform()
+                                persistProgressSyncAsync(incrementPlayCount = false)
                                 interactionNonce++
                             },
                             onToggleOrientation = {
@@ -990,6 +1232,10 @@ class PlayerActivity : FragmentActivity() {
                                 interactionNonce++
                             },
                             onImportExternalSubtitle = {
+                                disableAutoPipForSystemTransition(
+                                    videoWidth = playerState.videoWidth,
+                                    videoHeight = playerState.videoHeight,
+                                )
                                 externalSubtitlePickerLauncher.launch(arrayOf("*/*"))
                                 interactionNonce++
                             },
@@ -1027,6 +1273,45 @@ class PlayerActivity : FragmentActivity() {
                                     container.preferencesRepository.setSubtitleBottomMarginFraction(fraction)
                                 }
                             },
+                            onCaptureScreenshot = {
+                                interactionNonce++
+                                if (isPrivateVideo) {
+                                    // 隐私红线：私密保险箱视频受隐私保护，严禁将画面导出至公开相册
+                                    toastHostState.enqueue("私密保险箱视频受隐私保护，禁止导出截图")
+                                } else if (!isCapturingScreenshot) {
+                                    isCapturingScreenshot = true
+                                    val videoTitle = playerState.currentItem?.title.orEmpty()
+                                    val mirrored = gestureState.transform.isMirrored
+                                    coroutineScope.launch {
+                                        try {
+                                            val captured = captureCurrentVideoFrameBitmap(isMirrored = mirrored)
+                                            if (captured == null) {
+                                                toastHostState.enqueue("截图失败：当前视频画面尚未就绪")
+                                                return@launch
+                                            }
+                                            val saveResult = withContext(Dispatchers.IO) {
+                                                try {
+                                                    saveScreenshotToGallery(
+                                                        bitmap = captured,
+                                                        videoTitle = videoTitle,
+                                                    )
+                                                } finally {
+                                                    if (!captured.isRecycled) {
+                                                        captured.recycle()
+                                                    }
+                                                }
+                                            }
+                                            saveResult.onSuccess {
+                                                toastHostState.enqueue("截图已保存至相册 Pictures/LiquidPlayer")
+                                            }.onFailure { err ->
+                                                toastHostState.enqueue("保存截图失败：${err.message ?: "存储空间不足或权限受限"}")
+                                            }
+                                        } finally {
+                                            isCapturingScreenshot = false
+                                        }
+                                    }
+                                }
+                            },
                             onInteractionTick = { interactionNonce++ },
                         ),
                     )
@@ -1050,6 +1335,10 @@ class PlayerActivity : FragmentActivity() {
                         },
                         onDismiss = { showSubtitleStyleSheet = false },
                         onImportFontClick = {
+                            disableAutoPipForSystemTransition(
+                                videoWidth = playerState.videoWidth,
+                                videoHeight = playerState.videoHeight,
+                            )
                             customFontPickerLauncher.launch(arrayOf("*/*"))
                         },
                     )
@@ -1131,14 +1420,27 @@ class PlayerActivity : FragmentActivity() {
         }
     }
 
-    private fun resolveOrFallbackLaunchRequest(intent: Intent?): PlayerLaunchRequest? {
+    private fun resolveOrFallbackLaunchRequest(
+        intent: Intent?,
+        isActivityRecreation: Boolean = false,
+    ): PlayerLaunchRequest? {
+        val existingController = container.playerSessionStore.getControllerOrNull()
+        val activeItem = existingController?.state?.value?.currentItem
+        // 若 Activity 因系统回收/不保留活动重建且进程内仍有活跃播放会话，直接接管当前播放而不重头加载
+        if (isActivityRecreation && activeItem != null) {
+            return PlayerLaunchRequest(
+                queue = emptyList(),
+                startIndex = 0,
+                isPrivateVideo = VaultCipherDataSource.isVaultUri(activeItem.uri),
+                resumeActiveBackgroundSession = true,
+            )
+        }
         val parsed = PlayerLaunchContract.parseLaunchRequest(this, intent)
         if (parsed != null) {
             return parsed
         }
         // 从系统锁屏媒体通知栏点回播放页时 Intent 无额外参数，自动恢复当前活跃播放会话
-        val existingController = container.playerSessionStore.getControllerOrNull()
-        val activeItem = existingController?.state?.value?.currentItem ?: return null
+        if (activeItem == null) return null
         return PlayerLaunchRequest(
             queue = emptyList(),
             startIndex = 0,
@@ -1173,6 +1475,29 @@ class PlayerActivity : FragmentActivity() {
         return historyPos ?: item.startPositionMs
     }
 
+    private suspend fun loadSavedZoomTransform(
+        item: PlaybackQueueItem,
+        isPrivate: Boolean,
+    ): PendingZoomRestore? {
+        if (isPrivate || VaultCipherDataSource.isVaultUri(item.uri)) {
+            val vaultId = VaultCipherDataSource.extractVaultId(item.uri) ?: item.id
+            val vault = container.database.vaultVideoDao().getById(vaultId) ?: return null
+            return PendingZoomRestore(
+                mediaId = item.id,
+                scale = vault.zoomScale,
+                offsetX = vault.zoomOffsetX,
+                offsetY = vault.zoomOffsetY,
+            )
+        }
+        val history = container.videoLibraryRepository.getPlayHistory(item.id) ?: return null
+        return PendingZoomRestore(
+            mediaId = item.id,
+            scale = history.zoomScale,
+            offsetX = history.zoomOffsetX,
+            offsetY = history.zoomOffsetY,
+        )
+    }
+
     private fun persistProgressSyncAsync(incrementPlayCount: Boolean) {
         val controller = container.playerSessionStore.getControllerOrNull() ?: return
         lifecycleScope.launch {
@@ -1190,15 +1515,34 @@ class PlayerActivity : FragmentActivity() {
         val positionMs = state.positionMs.coerceAtLeast(0L)
         val durationMs = state.durationMs.coerceAtLeast(0L)
 
+        // 若当前视频的记忆缩放尚未完成应用，则暂不覆盖数据库中已保存的缩放比例与位置
+        val zoomTriple = if (pendingZoomRestoreMediaId == item.id) {
+            null
+        } else {
+            activeGestureController?.exportNormalizedTransform(
+                viewportWidth = activeViewportSize.width.toFloat(),
+                viewportHeight = activeViewportSize.height.toFloat(),
+            )
+        }
+
         // 私密视频进度严格隔离保存在 VaultVideo 表中，绝不写入公开 PlayHistory
         if (isPrivateSessionState.value || VaultCipherDataSource.isVaultUri(item.uri)) {
             val vaultId = VaultCipherDataSource.extractVaultId(item.uri) ?: item.id
             val effectivePos = if (durationMs > 0L && positionMs >= (durationMs * 0.95).toLong()) 0L else positionMs
-            container.database.vaultVideoDao().updatePlaybackProgress(
+            val vaultDao = container.database.vaultVideoDao()
+            vaultDao.updatePlaybackProgress(
                 vaultId = vaultId,
                 positionMs = effectivePos,
                 playedAtMs = System.currentTimeMillis(),
             )
+            if (zoomTriple != null) {
+                vaultDao.updateZoomTransform(
+                    vaultId = vaultId,
+                    zoomScale = zoomTriple.first,
+                    zoomOffsetX = zoomTriple.second,
+                    zoomOffsetY = zoomTriple.third,
+                )
+            }
             return
         }
 
@@ -1218,6 +1562,9 @@ class PlayerActivity : FragmentActivity() {
             subtitleUri = externalSubtitleUri ?: subState.externalFilePath,
             subtitleTrackId = selectedSub,
             subtitleSyncOffsetMs = subState.offsetMs,
+            zoomScale = zoomTriple?.first,
+            zoomOffsetX = zoomTriple?.second,
+            zoomOffsetY = zoomTriple?.third,
         )
     }
 
@@ -1296,14 +1643,99 @@ class PlayerActivity : FragmentActivity() {
         return Rational((ratio * 1000f).roundToInt(), 1000)
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val granted = ContextCompat.checkSelfPermission(
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun isCurrentSessionPrivate(controller: LiquidPlayerController?): Boolean {
+        if (isPrivateSessionState.value) return true
+        val uri = controller?.state?.value?.currentItem?.uri ?: return false
+        return VaultCipherDataSource.isVaultUri(uri)
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val powerManager = getSystemService(PowerManager::class.java) ?: return true
+        return powerManager.isInteractive
+    }
+
+    /**
+     * 打开系统文件选择器或权限弹窗前，同步关闭自动画中画并标记系统弹窗过渡态，防止误入 PiP 或后台伴音。
+     */
+    private fun disableAutoPipForSystemTransition(videoWidth: Int, videoHeight: Int) {
+        isLaunchingSystemPickerState.value = true
+        latestAutoPipAllowed = false
+        updateSystemPipParams(
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            autoEnterEnabled = false,
+        )
+    }
+
+    /**
+     * 立即暂停底层播放声音并清理未生效的后台伴音预热态，
+     * 确保返回退出播放页时在退场动画开始前即切断音频输出。
+     */
+    private fun pausePlaybackImmediatelyForExit() {
+        if (!::container.isInitialized) return
+        val controller = container.playerSessionStore.getControllerOrNull() ?: return
+        controller.pauseImmediatelyForExit()
+        if (pendingAutoBackgroundAudio || controller.state.value.isBackgroundAudioMode) {
+            pendingAutoBackgroundAudio = false
+            container.playerSessionStore.exitBackgroundAudioMode(this)
+        }
+    }
+
+    /**
+     * 在播放页触发返回（系统返回键/返回手势或左上角返回按钮）时立即关闭声音、落盘进度并退出，
+     * 避免等待退场动画与横竖屏切换完成进入 `onStop()` 后才停止声音。
+     */
+    private fun exitPlayerImmediately() {
+        if (isFinishing || isSwitchingToBackgroundAudio) return
+        pausePlaybackImmediatelyForExit()
+        latestAutoPipAllowed = false
+        val state = container.playerSessionStore.getControllerOrNull()?.state?.value
+        updateSystemPipParams(
+            videoWidth = state?.videoWidth ?: 16,
+            videoHeight = state?.videoHeight ?: 9,
+            autoEnterEnabled = false,
+        )
+        persistProgressSyncAsync(incrementPlayCount = false)
+        finish()
+    }
+
+    private fun switchToManualBackgroundAudioAndFinish() {
+        val controller = container.playerSessionStore.getControllerOrNull()
+        if (isCurrentSessionPrivate(controller)) {
+            return
+        }
+        val state = controller?.state?.value
+        isSwitchingToBackgroundAudio = true
+        latestAutoPipAllowed = false
+        updateSystemPipParams(
+            videoWidth = state?.videoWidth ?: 16,
+            videoHeight = state?.videoHeight ?: 9,
+            autoEnterEnabled = false,
+        )
+        container.playerSessionStore.enterBackgroundAudioMode(
+            context = this,
+            entrySource = BackgroundAudioEntrySource.MANUAL_IN_APP,
+        )
+        finish()
+    }
+
+    private fun restoreForegroundVideoIfNeeded() {
+        val controller = container.playerSessionStore.getControllerOrNull()
+        val inBackgroundMode = controller?.state?.value?.isBackgroundAudioMode == true
+        if (inBackgroundMode) {
+            pendingAutoBackgroundAudio = false
+            container.playerSessionStore.exitBackgroundAudioMode(this)
+        } else if (pendingAutoBackgroundAudio) {
+            pendingAutoBackgroundAudio = false
+            VideoPlaybackService.exitBackgroundService(this)
         }
     }
 
@@ -1311,10 +1743,186 @@ class PlayerActivity : FragmentActivity() {
         return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
     }
 
+    /**
+     * 从当前活跃的视频渲染视图（TextureView 或 SurfaceView）抓取视频帧，
+     * 并在开启了画面水平镜像时自动对齐镜像翻转方向。
+     */
+    private suspend fun captureCurrentVideoFrameBitmap(isMirrored: Boolean): Bitmap? {
+        val textureView = activeTextureView
+        val rawBitmap: Bitmap? = if (textureView != null &&
+            textureView.isAvailable &&
+            textureView.width > 0 &&
+            textureView.height > 0
+        ) {
+            runCatching { textureView.bitmap }.getOrNull()
+        } else {
+            val surfaceView = activeSurfaceView
+            if (surfaceView != null &&
+                surfaceView.width > 0 &&
+                surfaceView.height > 0 &&
+                surfaceView.holder.surface != null &&
+                surfaceView.holder.surface.isValid
+            ) {
+                requestSurfaceViewPixelCopy(surfaceView)
+            } else {
+                null
+            }
+        }
+        val source = rawBitmap ?: return null
+        val softwareBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            source.config == Bitmap.Config.HARDWARE
+        ) {
+            val copied = source.copy(Bitmap.Config.ARGB_8888, false)
+            source.recycle()
+            copied ?: return null
+        } else {
+            source
+        }
+        if (!isMirrored) {
+            return softwareBitmap
+        }
+        return runCatching {
+            val flipMatrix = Matrix().apply { preScale(-1f, 1f) }
+            val flipped = Bitmap.createBitmap(
+                softwareBitmap,
+                0,
+                0,
+                softwareBitmap.width,
+                softwareBitmap.height,
+                flipMatrix,
+                true,
+            )
+            if (flipped !== softwareBitmap) {
+                softwareBitmap.recycle()
+            }
+            flipped
+        }.getOrDefault(softwareBitmap)
+    }
+
+    /**
+     * 使用 Android 7.0+ (API 24+) PixelCopy 从硬件直出 SurfaceView 异步截取当前视频帧。
+     */
+    private suspend fun requestSurfaceViewPixelCopy(surfaceView: SurfaceView): Bitmap? {
+        val width = surfaceView.width
+        val height = surfaceView.height
+        if (width <= 0 || height <= 0) return null
+        val targetBitmap = runCatching {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return null
+
+        return suspendCancellableCoroutine { continuation ->
+            try {
+                PixelCopy.request(
+                    surfaceView,
+                    targetBitmap,
+                    { copyResult ->
+                        if (copyResult == PixelCopy.SUCCESS) {
+                            if (continuation.isActive) {
+                                continuation.resume(targetBitmap)
+                            } else {
+                                targetBitmap.recycle()
+                            }
+                        } else {
+                            targetBitmap.recycle()
+                            if (continuation.isActive) {
+                                continuation.resume(null)
+                            }
+                        }
+                    },
+                    Handler(Looper.getMainLooper()),
+                )
+            } catch (_: Throwable) {
+                targetBitmap.recycle()
+                if (continuation.isActive) {
+                    continuation.resume(null)
+                }
+            }
+        }
+    }
+
+    /**
+     * 将视频帧以无损 PNG 写入系统相册 `Pictures/LiquidPlayer`（API 29+ 走分区存储 RELATIVE_PATH，
+     * API 24-28 写入公共 Pictures 目录并主动通知 MediaScanner 索引）。
+     */
+    private fun saveScreenshotToGallery(bitmap: Bitmap, videoTitle: String): Result<Uri> = runCatching {
+        if (isPrivateSessionState.value) {
+            throw SecurityException("私密保险箱视频受隐私保护，禁止导出截图")
+        }
+        val cleanTitle = videoTitle
+            .substringBeforeLast('.', videoTitle)
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]+"), "_")
+            .trim('_', ' ')
+            .take(48)
+            .ifBlank { "Video" }
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val fileName = "LiquidPlayer_${cleanTitle}_$timestamp.png"
+        val nowSec = System.currentTimeMillis() / 1000L
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LiquidPlayer")
+                put(MediaStore.Images.Media.DATE_ADDED, nowSec)
+                put(MediaStore.Images.Media.DATE_MODIFIED, nowSec)
+                put(MediaStore.Images.Media.WIDTH, bitmap.width)
+                put(MediaStore.Images.Media.HEIGHT, bitmap.height)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val insertedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("无法创建系统相册记录")
+            try {
+                val compressedOk = contentResolver.openOutputStream(insertedUri)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                } ?: throw IOException("无法打开相册输出流")
+                if (!compressedOk) {
+                    throw IOException("图像编码失败")
+                }
+                val publishValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                contentResolver.update(insertedUri, publishValues, null, null)
+                insertedUri
+            } catch (err: Throwable) {
+                runCatching { contentResolver.delete(insertedUri, null, null) }
+                throw err
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val picturesRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            val targetDir = File(picturesRoot, "LiquidPlayer")
+            if (!targetDir.exists() && !targetDir.mkdirs()) {
+                throw IOException("无法创建 Pictures/LiquidPlayer 目录")
+            }
+            val targetFile = File(targetDir, fileName)
+            val compressedOk = FileOutputStream(targetFile).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            if (!compressedOk) {
+                runCatching { targetFile.delete() }
+                throw IOException("图像编码失败")
+            }
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(targetFile.absolutePath),
+                arrayOf("image/png"),
+                null,
+            )
+            Uri.fromFile(targetFile)
+        }
+    }
+
     companion object {
         private const val EXTERNAL_SUBTITLE_TRACK_ID = "external_subtitle_track"
     }
 }
+
+private data class PendingZoomRestore(
+    val mediaId: String,
+    val scale: Float,
+    val offsetX: Float,
+    val offsetY: Float,
+)
 
 /**
  * 统一全屏播放手势识别器：
@@ -1330,6 +1938,7 @@ private suspend fun PointerInputScope.detectPlayerGestures(
     hapticFeedback: HapticFeedback,
     gestureController: PlayerGestureController,
     callbacks: PlayerGestureCallbacks,
+    onPinchCommit: () -> Unit = {},
 ) {
     var lastTapTimeMs = 0L
     var lastTapX = 0f
@@ -1409,6 +2018,7 @@ private suspend fun PointerInputScope.detectPlayerGestures(
                         multiTouchUsed -> {
                             multiTouchUsed = false
                             gestureController.onPinchEnd()
+                            onPinchCommit()
                         }
                         singleDragStarted -> {
                             singleDragStarted = false
@@ -1560,6 +2170,7 @@ private suspend fun PointerInputScope.detectPlayerGestures(
             }
             if (multiTouchUsed) {
                 gestureController.onPinchEnd()
+                onPinchCommit()
             }
         }
     }

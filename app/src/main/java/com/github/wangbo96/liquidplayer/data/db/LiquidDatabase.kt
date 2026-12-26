@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VaultVideoEntity::class,
         VaultFolderEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class LiquidDatabase : RoomDatabase() {
@@ -87,6 +87,22 @@ abstract class LiquidDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 版本 4 升级至版本 5 无损迁移：
+         * 为 `PlayHistory` 与 `VaultVideo` 补充双指缩放比例及归一化平移偏移列，
+         * 用于按单个视频独立记忆画面缩放与位置。
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `PlayHistory` ADD COLUMN `zoomScale` REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE `PlayHistory` ADD COLUMN `zoomOffsetX` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `PlayHistory` ADD COLUMN `zoomOffsetY` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `VaultVideo` ADD COLUMN `zoomScale` REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE `VaultVideo` ADD COLUMN `zoomOffsetX` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `VaultVideo` ADD COLUMN `zoomOffsetY` REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
         @Volatile
         private var instance: LiquidDatabase? = null
 
@@ -108,7 +124,7 @@ abstract class LiquidDatabase : RoomDatabase() {
                         LiquidDatabase::class.java,
                         DATABASE_NAME
                     )
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                         .fallbackToDestructiveMigration()
                         .build()
                         .also { instance = it }

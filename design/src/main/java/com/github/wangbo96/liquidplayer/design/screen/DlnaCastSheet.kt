@@ -3,10 +3,10 @@ package com.github.wangbo96.liquidplayer.design.screen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,19 +20,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.VolumeDown
-import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.VolumeUp
-import com.github.wangbo96.liquidplayer.design.icons.rounded.CastConnected
-import com.github.wangbo96.liquidplayer.design.icons.rounded.Forward10
-import com.github.wangbo96.liquidplayer.design.icons.rounded.LinkOff
-import com.github.wangbo96.liquidplayer.design.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import com.github.wangbo96.liquidplayer.design.icons.rounded.Replay10
-import com.github.wangbo96.liquidplayer.design.icons.rounded.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,21 +35,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.github.wangbo96.liquidplayer.design.components.LightweightGlassCard
 import com.github.wangbo96.liquidplayer.design.components.LiquidBottomSheetSurface
 import com.github.wangbo96.liquidplayer.design.components.LiquidCapsuleButton
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassDivider
-import com.github.wangbo96.liquidplayer.design.components.LiquidGlassPillBadge
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassProgressBar
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassSlider
 import com.github.wangbo96.liquidplayer.design.components.LiquidIconButton
+import com.github.wangbo96.liquidplayer.design.glass.ContinuousCapsuleShape
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
-import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
-import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
+import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.liquidTouchFeedback
+import com.github.wangbo96.liquidplayer.design.glass.thinOverlayFill
+import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.VolumeDown
+import com.github.wangbo96.liquidplayer.design.icons.automirrored.rounded.VolumeUp
+import com.github.wangbo96.liquidplayer.design.icons.rounded.CastConnected
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Forward10
+import com.github.wangbo96.liquidplayer.design.icons.rounded.LinkOff
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Pause
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Replay10
+import com.github.wangbo96.liquidplayer.design.icons.rounded.Tv
 import com.github.wangbo96.liquidplayer.design.model.DlnaCastUiState
 import com.github.wangbo96.liquidplayer.design.model.DlnaDeviceUi
 import com.github.wangbo96.liquidplayer.design.model.formatDurationMs
@@ -81,9 +86,9 @@ data class DlnaCastCallbacks(
 )
 
 /**
- * 局域网 DLNA 无线投屏液态玻璃底部弹层（免谷歌框架）：
- * - 未连接设备时展示局域网 SSDP 搜索列表与重扫按钮；
- * - 已连接设备时自动切换为液态玻璃投屏遥控面板（播放/暂停、进度拖动、音量加减、断开投屏）。
+ * 局域网 DLNA 无线投屏 iOS 26 `RegularThick` 液态玻璃底部弹层（免谷歌框架）：
+ * - 面板内严守零 Glass-on-Glass 铁律：设备条目、重扫按钮与播控按钮统一采用 `thinOverlayFill` + 流体触控追光；
+ * - 已连接态「断开」按钮采用 `#FF453A` `Tinted(DangerRed)` 警示着色玻璃，进度与音量滑块接入 Lift-to-Glass 透明折射透镜。
  */
 @Composable
 fun DlnaCastSheet(
@@ -96,7 +101,7 @@ fun DlnaCastSheet(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.48f))
+            .background(Color.Black.copy(alpha = 0.34f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -140,24 +145,26 @@ fun DlnaCastSheetContent(
     forceDarkGlass: Boolean = false,
     backdrop: Backdrop = LocalContentBackdrop.current,
 ) {
-    val connected = state.connectedDevice
-    if (connected != null) {
-        DlnaRemoteControlPanel(
-            device = connected,
-            state = state,
-            callbacks = callbacks,
-            forceDarkGlass = forceDarkGlass,
-            backdrop = backdrop,
-            modifier = modifier,
-        )
-    } else {
-        DlnaDiscoveryPanel(
-            state = state,
-            callbacks = callbacks,
-            forceDarkGlass = forceDarkGlass,
-            backdrop = backdrop,
-            modifier = modifier,
-        )
+    CompositionLocalProvider(LocalContentBackdrop provides backdrop) {
+        val connected = state.connectedDevice
+        if (connected != null) {
+            DlnaRemoteControlPanel(
+                device = connected,
+                state = state,
+                callbacks = callbacks,
+                forceDarkGlass = forceDarkGlass,
+                backdrop = backdrop,
+                modifier = modifier,
+            )
+        } else {
+            DlnaDiscoveryPanel(
+                state = state,
+                callbacks = callbacks,
+                forceDarkGlass = forceDarkGlass,
+                backdrop = backdrop,
+                modifier = modifier,
+            )
+        }
     }
 }
 
@@ -166,7 +173,7 @@ private fun DlnaDiscoveryPanel(
     state: DlnaCastUiState,
     callbacks: DlnaCastCallbacks,
     forceDarkGlass: Boolean,
-    backdrop: Backdrop,
+    @Suppress("UNUSED_PARAMETER") backdrop: Backdrop,
     modifier: Modifier = Modifier,
 ) {
     val colors = LiquidPlayerTheme.colors
@@ -198,7 +205,7 @@ private fun DlnaDiscoveryPanel(
                 onClick = callbacks.onRescan,
                 enabled = !state.isScanning,
                 forceDarkGlass = forceDarkGlass,
-                backdrop = backdrop,
+                useThinOverlayOnly = true,
             )
         }
 
@@ -244,6 +251,7 @@ private fun DlnaDiscoveryPanel(
                 )
             }
         } else {
+            val rowShape = remember { ContinuousRoundedCornerShape(16.dp) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -251,55 +259,80 @@ private fun DlnaDiscoveryPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 state.devices.forEach { device ->
-                    LightweightGlassCard(
-                        shape = ContinuousRoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(12.dp),
-                        onClick = { callbacks.onConnectDevice(device) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.primaryContainer.copy(alpha = 0.6f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tv,
-                                    contentDescription = null,
-                                    tint = colors.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = device.friendlyName,
-                                    color = primaryText,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val sub = listOf(device.manufacturer, device.ipAddress)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" · ")
-                                if (sub.isNotBlank()) {
-                                    Text(
-                                        text = sub,
-                                        color = secondaryText,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            LiquidGlassPillBadge(
-                                text = liquidText("投屏", "Cast"),
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val pressed by interactionSource.collectIsPressedAsState()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .thinOverlayFill(
+                                shape = rowShape,
+                                selected = true,
+                                pressed = pressed,
                                 forceDarkGlass = forceDarkGlass,
+                            )
+                            .clip(rowShape)
+                            .clickable(
+                                role = Role.Button,
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { callbacks.onConnectDevice(device) },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .thinOverlayFill(
+                                    shape = CircleShape,
+                                    selected = true,
+                                    forceDarkGlass = forceDarkGlass,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tv,
+                                contentDescription = null,
+                                tint = LiquidGlassVariant.Tinted.IceBlue,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = device.friendlyName,
+                                color = primaryText,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sub = listOf(device.manufacturer, device.ipAddress)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            if (sub.isNotBlank()) {
+                                Text(
+                                    text = sub,
+                                    color = secondaryText,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .thinOverlayFill(
+                                    shape = ContinuousCapsuleShape,
+                                    selected = true,
+                                    forceDarkGlass = forceDarkGlass,
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = liquidText("投屏", "Cast"),
+                                color = LiquidGlassVariant.Tinted.IceBlue,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
@@ -336,7 +369,7 @@ private fun DlnaRemoteControlPanel(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 已连接设备信息卡与断开按钮
+        // 已连接设备状态行 + #FF453A 警示红 Tinted 断开按钮
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -365,10 +398,13 @@ private fun DlnaRemoteControlPanel(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             LiquidCapsuleButton(
                 text = liquidText("断开", "Disconnect"),
                 icon = Icons.Rounded.LinkOff,
                 onClick = callbacks.onDisconnect,
+                emphasized = true,
+                tintVariant = LiquidGlassVariant.Tinted(LiquidGlassVariant.Tinted.DangerRed),
                 forceDarkGlass = forceDarkGlass,
                 backdrop = backdrop,
             )
@@ -382,12 +418,20 @@ private fun DlnaRemoteControlPanel(
             )
         }
 
-        // 投屏进度拖动条
+        // Lift-to-Glass 投屏进度拖动条
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(modifier = Modifier.fillMaxWidth()) {
-                Text(text = formatDurationMs(displayPosMs), color = primaryText, fontSize = 12.sp)
+                Text(
+                    text = formatDurationMs(displayPosMs),
+                    color = primaryText,
+                    style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
+                )
                 Spacer(modifier = Modifier.weight(1f))
-                Text(text = formatDurationMs(durationMs), color = secondaryText, fontSize = 12.sp)
+                Text(
+                    text = formatDurationMs(durationMs),
+                    color = secondaryText,
+                    style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
+                )
             }
             LiquidGlassSlider(
                 value = sliderFraction,
@@ -406,57 +450,48 @@ private fun DlnaRemoteControlPanel(
             )
         }
 
-        // 播放 / 暂停 / 快进退中央控制行
+        // 播放 / 暂停 / 快进退中央控制行（零二层玻璃嵌套，采用 ThinOverlayFill + 流体触控膨胀）
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LiquidIconButton(
+            DlnaOverlayTransportButton(
                 icon = Icons.Rounded.Replay10,
                 contentDescription = liquidText("快退 15 秒", "Rewind 15s"),
-                onClick = { callbacks.onSeekRelative(-15_000L) },
                 size = 46.dp,
                 iconSize = 24.dp,
                 tint = primaryText,
+                emphasized = false,
                 forceDarkGlass = forceDarkGlass,
-                backdrop = backdrop,
+                onClick = { callbacks.onSeekRelative(-15_000L) },
             )
-            Box(
-                modifier = Modifier
-                    .size(58.dp)
-                    .liquidGlass(
-                        shape = CircleShape,
-                        backdrop = backdrop,
-                        spec = LiquidGlassSpecs.FloatingButton,
-                        forceDarkGlass = forceDarkGlass,
-                    )
-                    .clip(CircleShape)
-                    .clickable(onClick = callbacks.onTogglePlayPause),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (state.isPlaying) liquidText("暂停", "Pause") else liquidText("播放", "Play"),
-                    tint = primaryText,
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-            LiquidIconButton(
+            DlnaOverlayTransportButton(
+                icon = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (state.isPlaying) liquidText("暂停", "Pause") else liquidText("播放", "Play"),
+                size = 58.dp,
+                iconSize = 30.dp,
+                tint = primaryText,
+                emphasized = true,
+                expandScale = 1.08f,
+                forceDarkGlass = forceDarkGlass,
+                onClick = callbacks.onTogglePlayPause,
+            )
+            DlnaOverlayTransportButton(
                 icon = Icons.Rounded.Forward10,
                 contentDescription = liquidText("快进 15 秒", "Forward 15s"),
-                onClick = { callbacks.onSeekRelative(15_000L) },
                 size = 46.dp,
                 iconSize = 24.dp,
                 tint = primaryText,
+                emphasized = false,
                 forceDarkGlass = forceDarkGlass,
-                backdrop = backdrop,
+                onClick = { callbacks.onSeekRelative(15_000L) },
             )
         }
 
         LiquidGlassDivider(horizontalPadding = 0.dp, forceDarkGlass = forceDarkGlass)
 
-        // 电视端音量加减调节行
+        // 电视端音量加减调节行（Lift-to-Glass 滑块）
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -491,9 +526,54 @@ private fun DlnaRemoteControlPanel(
             Text(
                 text = "${state.volume}%",
                 color = secondaryText,
-                fontSize = 12.sp,
+                style = TextStyle(fontSize = 12.sp, fontFeatureSettings = "tnum"),
                 modifier = Modifier.width(38.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun DlnaOverlayTransportButton(
+    icon: ImageVector,
+    contentDescription: String,
+    size: Dp,
+    iconSize: Dp,
+    tint: Color,
+    emphasized: Boolean,
+    forceDarkGlass: Boolean,
+    onClick: () -> Unit,
+    expandScale: Float = 1.06f,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    Box(
+        modifier = Modifier
+            .size(size)
+            .liquidTouchFeedback(
+                expandScale = expandScale,
+                interactionSource = interactionSource,
+            )
+            .thinOverlayFill(
+                shape = CircleShape,
+                selected = emphasized,
+                pressed = pressed,
+                forceDarkGlass = forceDarkGlass,
+            )
+            .clip(CircleShape)
+            .clickable(
+                role = Role.Button,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(iconSize),
+        )
     }
 }

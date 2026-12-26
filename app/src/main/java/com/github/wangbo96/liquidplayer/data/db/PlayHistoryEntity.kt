@@ -43,5 +43,11 @@ data class PlayHistoryEntity(
     /** 该视频上次选择的内封字幕轨标识 */
     val lastSubtitleTrackId: String? = null,
     /** 该视频专属的字幕时间轴同步偏移（毫秒） */
-    val subtitleSyncOffsetMs: Long = 0L
+    val subtitleSyncOffsetMs: Long = 0L,
+    /** 该视频上次双指缩放比例（0.5 - 4.0） */
+    val zoomScale: Float = 1.0f,
+    /** 该视频上次画面水平平移归一化偏移（相对视口宽度） */
+    val zoomOffsetX: Float = 0f,
+    /** 该视频上次画面垂直平移归一化偏移（相对视口高度） */
+    val zoomOffsetY: Float = 0f
 )

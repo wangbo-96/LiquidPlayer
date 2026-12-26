@@ -3,6 +3,7 @@ package com.github.wangbo96.liquidplayer.design.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
@@ -38,23 +39,64 @@ import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShap
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpec
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
+import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
+import com.github.wangbo96.liquidplayer.design.glass.liquidTouchFeedback
 import com.github.wangbo96.liquidplayer.design.glass.scaleAlpha
 import com.github.wangbo96.liquidplayer.design.glass.toClipPath
 import com.github.wangbo96.liquidplayer.design.theme.LiquidGlassPalette
 import com.github.wangbo96.liquidplayer.design.theme.LiquidPlayerTheme
 import com.github.wangbo96.liquidplayer.design.theme.LocalGlassRenderTier
 import com.github.wangbo96.liquidplayer.design.theme.LocalIsNight
-import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidPalette
+import com.github.wangbo96.liquidplayer.design.theme.LocalLiquidAccessibility
 import com.github.wangbo96.liquidplayer.design.theme.LocalWallBackdrop
 import com.kyant.backdrop.Backdrop
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * 完整光学折射液态玻璃卡片（Chrome 级核心卡，单屏建议不超过 5 张）：
- * - 默认采样 [LocalWallBackdrop] 全局壁纸层，折射通透且不与邻近卡片互相干扰；
- * - 在 `GlassRenderTier.Off` 下自动回落为实体圆角描边卡。
+ * iOS 26 纯净内嵌分组卡片（Inset Grouped Section Card）：
+ * - 专用于【设置】分组与【私密保险箱】提示分组；
+ * - 严格剥离伪玻璃反光弧面（`domeBrush`）与双层菲涅尔白边，采用纯净日夜分组底板（浅色 `#FFFFFF` / 暗夜 `#131720`）
+ *   配发丝级细轮廓边，120Hz 滚动零离屏开销且不再与顶/底悬浮真液态玻璃争夺视觉焦点。
+ */
+@Composable
+fun InsetGroupedSectionCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = ContinuousRoundedCornerShape(18.dp),
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val colors = LiquidPlayerTheme.colors
+    val a11y = LocalLiquidAccessibility.current
+    val strokeWidth = if (a11y.increaseContrast) 1.0.dp else 0.6.dp
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(colors.surface)
+            .drawWithCache {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                val clipBoundary = outline.toClipPath()
+                val stroke = Stroke(width = strokeWidth.toPx() * 2f)
+                onDrawWithContent {
+                    drawContent()
+                    clipPath(clipBoundary) {
+                        drawOutline(
+                            outline = outline,
+                            color = colors.cardBorder,
+                            style = stroke,
+                        )
+                    }
+                }
+            }
+            .padding(contentPadding),
+        content = content,
+    )
+}
+
+/**
+ * 完整光学折射液态玻璃卡片（仅用于极少数浮层状态面板，严禁用于长列表内容卡片）。
  */
 @Composable
 fun LiquidGlassCard(
@@ -83,20 +125,15 @@ fun LiquidGlassCard(
     }
 
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
     val focused by interactionSource.collectIsFocusedAsState()
     val showFocusRing = onClick != null && enabled && focused
     val focusRingColor = LiquidPlayerTheme.colors.primary.copy(
         alpha = if (LocalIsNight.current || forceDarkGlass) 0.90f else 0.85f,
     )
-    val scale by animateFloatAsState(
-        targetValue = if (onClick != null && pressed && enabled) 0.985f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-        label = "liquid_glass_card_scale",
-    )
 
     val clickModifier = if (onClick != null) {
         Modifier
+            .liquidTouchFeedback(enabled = enabled, expandScale = 1.02f, interactionSource = interactionSource)
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .clickable(
                 enabled = enabled,
@@ -111,15 +148,12 @@ fun LiquidGlassCard(
 
     Box(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .liquidGlass(
                 shape = shape,
                 backdrop = backdrop,
                 spec = spec,
                 forceDarkGlass = forceDarkGlass,
+                variant = if (forceDarkGlass) LiquidGlassVariant.Clear else LiquidGlassVariant.RegularThin,
             )
             .clip(shape)
             .cardFocusRing(
@@ -134,9 +168,7 @@ fun LiquidGlassCard(
 }
 
 /**
- * 核心高亮状态大卡（提亮无色冰晶玻璃 / 宝石透光卡）：
- * - 开启液态玻璃时使用提亮无色冰晶折射卡；
- * - 关闭玻璃（`GlassRenderTier.Off`）时回落为高对比实体渐变卡。
+ * 核心高亮状态大卡（兼容保留）。
  */
 @Composable
 fun LiquidJewelCard(
@@ -156,17 +188,12 @@ fun LiquidJewelCard(
     val isGlassStyle = glassTier != GlassRenderTier.Off
 
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
     val focused by interactionSource.collectIsFocusedAsState()
     val showFocusRing = onClick != null && enabled && focused
-    val scale by animateFloatAsState(
-        targetValue = if (onClick != null && pressed && enabled) 0.985f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-        label = "liquid_jewel_card_scale",
-    )
 
     val clickModifier = if (onClick != null) {
         Modifier
+            .liquidTouchFeedback(enabled = enabled, expandScale = 1.02f, interactionSource = interactionSource)
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .clickable(
                 enabled = enabled,
@@ -184,30 +211,14 @@ fun LiquidJewelCard(
             alpha = if (isNight) 0.90f else 0.85f,
         )
         val highlightPalette = remember(isNight) { LiquidGlassPalette.clearHighlight(isNight) }
-        val highlightSpec = remember(isNight) {
-            LiquidGlassSpecs.Card.copy(
-                refractionHeight = 16.dp,
-                refractionAmount = 34.dp,
-                chromaticAberration = true,
-                surfaceAlphaScale = if (isNight) 0.48f else 0.42f,
-                highlightWidth = 0.85.dp,
-                highlightAlpha = 0.68f,
-                shadowRadius = 18.dp,
-                shadowAlpha = if (isNight) 0.16f else 0.12f,
-            )
-        }
 
         Box(
             modifier = modifier
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
                 .liquidGlass(
                     shape = shape,
                     backdrop = backdrop,
                     palette = highlightPalette,
-                    spec = highlightSpec,
+                    variant = LiquidGlassVariant.RegularThin,
                 )
                 .clip(shape)
                 .cardFocusRing(
@@ -226,10 +237,6 @@ fun LiquidJewelCard(
 
     Box(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .clip(shape)
             .drawWithCache {
                 val w = size.width.coerceAtLeast(1f)
@@ -254,7 +261,6 @@ fun LiquidJewelCard(
                     start = Offset.Zero,
                     end = Offset(w, h),
                 )
-
                 val spotBrush = Brush.radialGradient(
                     colors = listOf(
                         Color.White.copy(alpha = (if (isNight) 58f else 82f) / 255f),
@@ -263,7 +269,6 @@ fun LiquidJewelCard(
                     center = Offset(w * 0.22f, h * 0.18f),
                     radius = max(w * 0.56f, h * 0.85f),
                 )
-
                 val domeTop = 1.4.dp.toPx()
                 val domeHeight = min(h * 0.45f, 38.dp.toPx())
                 val domeInsetX = 6.dp.toPx()
@@ -274,22 +279,6 @@ fun LiquidJewelCard(
                     ),
                     startY = domeTop,
                     endY = domeTop + domeHeight,
-                )
-
-                val innerBrush = Brush.linearGradient(
-                    0f to Color.Transparent,
-                    0.6f to Color.White.copy(alpha = 46f / 255f),
-                    1f to Color.White.copy(alpha = 110f / 255f),
-                    start = Offset.Zero,
-                    end = Offset(w, h),
-                )
-
-                val outerBrush = Brush.linearGradient(
-                    0f to Color.White.copy(alpha = 190f / 255f),
-                    0.5f to Color.White.copy(alpha = 68f / 255f),
-                    1f to Color.White.copy(alpha = 152f / 255f),
-                    start = Offset.Zero,
-                    end = Offset(w, h),
                 )
 
                 onDrawWithContent {
@@ -305,23 +294,7 @@ fun LiquidJewelCard(
                             )
                         }
                     }
-
                     drawContent()
-
-                    if (isGlassStyle) {
-                        clipPath(clipBoundary) {
-                            drawOutline(
-                                outline = outline,
-                                brush = innerBrush,
-                                style = Stroke(width = 2.6.dp.toPx()),
-                            )
-                            drawOutline(
-                                outline = outline,
-                                brush = outerBrush,
-                                style = Stroke(width = 2.5.dp.toPx()),
-                            )
-                        }
-                    }
                     if (showFocusRing) {
                         clipPath(clipBoundary) {
                             drawOutline(
@@ -340,19 +313,16 @@ fun LiquidJewelCard(
 }
 
 /**
- * 120Hz 零离屏轻量液态玻璃卡片（视频列表、网格卡片、文件夹项、片单项与设置分组专用）：
- * - 严禁使用 `drawBackdrop` 或离屏着色器，仅用 `drawWithCache` 缓存通透渐变、顶部弧面高光与双面菲涅尔边；
- * - 保障上千条视频列表在 120Hz 屏幕上丝滑零掉帧；
- * - 支持单击 [onClick] 与长按 [onLongClick]（便于视频库/保险箱多选与快捷操作）。
+ * 兼容保留的 120Hz 纯绘制卡片（已剥离虚假高反光弧面与双层亮白框，退回克制的纯净分组表面）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LightweightGlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = ContinuousRoundedCornerShape(18.dp),
+    shape: Shape = ContinuousRoundedCornerShape(16.dp),
     selected: Boolean = false,
     forceSolidSurface: Boolean = false,
-    borderWidth: Dp = 0.6.dp,
+    borderWidth: Dp = 0.5.dp,
     contentPadding: PaddingValues = PaddingValues(14.dp),
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
@@ -360,22 +330,19 @@ fun LightweightGlassCard(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LiquidPlayerTheme.colors
-    val palette = LocalLiquidPalette.current
-    val glassTier = LocalGlassRenderTier.current
     val isNight = LocalIsNight.current
-
-    val useGlassLook = !forceSolidSurface && glassTier != GlassRenderTier.Off
+    val a11y = LocalLiquidAccessibility.current
 
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val focused by interactionSource.collectIsFocusedAsState()
     val isInteractive = onClick != null || onLongClick != null
     val showFocusRing = isInteractive && enabled && focused
-    val focusRingColor = colors.primary.copy(alpha = if (isNight) 0.90f else 0.85f)
+    val focusRingColor = LiquidGlassVariant.Tinted.IceBlue.copy(alpha = 0.88f)
     val scale by animateFloatAsState(
-        targetValue = if (isInteractive && pressed && enabled) 0.985f else 1f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 580f),
-        label = "lightweight_glass_card_scale",
+        targetValue = if (isInteractive && pressed && enabled && !a11y.reduceMotion) 0.985f else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 580f),
+        label = "lightweight_card_scale",
     )
 
     val clickModifier = when {
@@ -403,6 +370,17 @@ fun LightweightGlassCard(
         else -> Modifier
     }
 
+    val fillColor = when {
+        selected -> LiquidGlassVariant.Tinted.IceBlue.copy(alpha = if (isNight) 0.16f else 0.10f)
+        forceSolidSurface -> colors.surface
+        else -> colors.surface
+    }
+    val effectiveBorderColor = when {
+        selected -> LiquidGlassVariant.Tinted.IceBlue.copy(alpha = if (isNight) 0.52f else 0.40f)
+        else -> colors.cardBorder
+    }
+    val effectiveBorderWidth = if (a11y.increaseContrast) maxOf(borderWidth, 1.dp) else borderWidth
+
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -410,130 +388,26 @@ fun LightweightGlassCard(
                 scaleY = scale
             }
             .clip(shape)
+            .background(fillColor)
             .drawWithCache {
-                val w = size.width.coerceAtLeast(1f)
-                val h = size.height.coerceAtLeast(1f)
                 val outline = shape.createOutline(size, layoutDirection, this)
                 val clipBoundary = outline.toClipPath()
-                val strokePx = borderWidth.toPx()
-                val focusStroke = Stroke(width = 2.dp.toPx() * 2f)
-
-                val fillBrush = if (useGlassLook) {
-                    val alphaBoost = 0.72f
-                    val useClearSelected = selected && colors.isClearLiquidDefault
-                    val top = when {
-                        useClearSelected -> if (isNight) {
-                            Color(0xFFF1F5F9).copy(alpha = 0.22f)
-                        } else {
-                            Color.White.copy(alpha = 0.66f)
-                        }
-                        selected -> lerp(palette.fillTop, colors.primaryContainer, if (isNight) 0.42f else 0.36f)
-                            .scaleAlpha(alphaBoost)
-                        else -> palette.fillTop.scaleAlpha(alphaBoost)
-                    }
-                    val mid = when {
-                        useClearSelected -> if (isNight) {
-                            Color(0xFF94A3B8).copy(alpha = 0.12f)
-                        } else {
-                            Color(0xFFE6ECF5).copy(alpha = 0.44f)
-                        }
-                        selected -> lerp(palette.fillMid, colors.primaryContainer, if (isNight) 0.36f else 0.30f)
-                            .scaleAlpha(alphaBoost * 0.95f)
-                        else -> palette.fillMid.scaleAlpha(alphaBoost * 0.95f)
-                    }
-                    val bottom = when {
-                        useClearSelected -> if (isNight) {
-                            Color(0xFFE2E8F0).copy(alpha = 0.18f)
-                        } else {
-                            Color(0xFFF8FAFC).copy(alpha = 0.60f)
-                        }
-                        selected -> lerp(palette.fillBottom, colors.primaryContainer, if (isNight) 0.40f else 0.34f)
-                            .scaleAlpha(alphaBoost)
-                        else -> palette.fillBottom.scaleAlpha(alphaBoost)
-                    }
-                    Brush.verticalGradient(
-                        0f to top,
-                        0.52f to mid,
-                        1f to bottom,
-                    )
-                } else {
-                    val solid = if (selected) {
-                        lerp(colors.surface, colors.primaryContainer, if (isNight) 0.55f else 0.48f)
-                    } else {
-                        colors.surface
-                    }
-                    Brush.verticalGradient(listOf(solid, solid))
-                }
-
-                val borderBrush = if (selected) {
-                    if (useGlassLook && colors.isClearLiquidDefault) {
-                        if (isNight) {
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.86f),
-                                    Color(0xFFCBD5E1).copy(alpha = 0.46f),
-                                    Color.White.copy(alpha = 0.72f),
-                                ),
-                                start = Offset.Zero,
-                                end = Offset(w, h),
-                            )
-                        } else {
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFF1E293B).copy(alpha = 0.52f),
-                                    Color(0xFF64748B).copy(alpha = 0.32f),
-                                    Color(0xFF1E293B).copy(alpha = 0.46f),
-                                ),
-                                start = Offset.Zero,
-                                end = Offset(w, h),
-                            )
-                        }
-                    } else {
-                        val accentBorder = colors.primary.copy(alpha = if (isNight) 0.72f else 0.65f)
-                        Brush.linearGradient(
-                            colors = listOf(accentBorder, accentBorder.copy(alpha = 0.42f), accentBorder),
-                            start = Offset.Zero,
-                            end = Offset(w, h),
-                        )
-                    }
-                } else if (useGlassLook) {
-                    Brush.linearGradient(
-                        0f to palette.rimTop,
-                        0.5f to palette.rimMid,
-                        1f to palette.rimBottom,
-                        start = Offset.Zero,
-                        end = Offset(w, h),
-                    )
-                } else {
-                    Brush.linearGradient(listOf(colors.cardBorder, colors.cardBorder))
-                }
-
-                val domeHeight = min(h * 0.22f, 14.dp.toPx())
-                val domeBrush = if (useGlassLook) {
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            palette.domeGlossTop.scaleAlpha(if (isNight) 0.42f else 0.34f),
-                            Color.Transparent,
-                        ),
-                        startY = 0f,
-                        endY = domeHeight,
-                    )
+                val borderStroke = if (effectiveBorderWidth > 0.dp) {
+                    Stroke(width = effectiveBorderWidth.toPx() * 2f)
                 } else {
                     null
                 }
-
+                val focusStroke = Stroke(width = 2.dp.toPx() * 2f)
                 onDrawWithContent {
-                    drawRect(brush = fillBrush)
-                    if (domeBrush != null && domeHeight > 1f) {
-                        drawRect(brush = domeBrush, size = Size(w, domeHeight))
-                    }
                     drawContent()
                     clipPath(clipBoundary) {
-                        drawOutline(
-                            outline = outline,
-                            brush = borderBrush,
-                            style = Stroke(width = strokePx * 2f),
-                        )
+                        if (borderStroke != null) {
+                            drawOutline(
+                                outline = outline,
+                                color = effectiveBorderColor,
+                                style = borderStroke,
+                            )
+                        }
                         if (showFocusRing) {
                             drawOutline(
                                 outline = outline,
@@ -550,9 +424,6 @@ fun LightweightGlassCard(
     )
 }
 
-/**
- * 为可点击卡片绘制贴合连续圆角的焦点环（未聚焦时零开销）。
- */
 private fun Modifier.cardFocusRing(
     focused: Boolean,
     shape: Shape,

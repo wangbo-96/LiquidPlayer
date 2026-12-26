@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -34,10 +34,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import com.github.wangbo96.liquidplayer.design.icons.rounded.FontDownload
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -66,10 +66,13 @@ import com.github.wangbo96.liquidplayer.design.components.LiquidGlassDivider
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassSlider
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassSwitch
 import com.github.wangbo96.liquidplayer.design.components.LiquidIconButton
-import com.github.wangbo96.liquidplayer.design.components.LiquidModalGlassPanel
 import com.github.wangbo96.liquidplayer.design.components.LiquidSegmentedBar
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
+import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
+import com.github.wangbo96.liquidplayer.design.glass.liquidTouchFeedback
+import com.github.wangbo96.liquidplayer.design.icons.rounded.FontDownload
 import com.github.wangbo96.liquidplayer.design.model.SubtitleAlignment
 import com.github.wangbo96.liquidplayer.design.model.SubtitleStyleUi
 import com.github.wangbo96.liquidplayer.design.theme.LocalContentBackdrop
@@ -161,8 +164,11 @@ fun DraggableSubtitleOverlay(
                         "Position · ${(currentBottomFraction * 100).roundToInt()}%",
                     ),
                     color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
                     modifier = Modifier
                         .padding(bottom = 4.dp)
                         .clip(ContinuousRoundedCornerShape(8.dp))
@@ -273,7 +279,10 @@ fun StyledSubtitleTextBlock(
 }
 
 /**
- * 字幕样式深度自定义液态玻璃面板（带实时影院预览、全维度样式调整、时间轴同步微调与未保存修改拦截）。
+ * 字幕样式深度自定义 iOS 26 `RegularThick` 液态玻璃面板：
+ * - 彻底废除旧版 `modalSurfaceBackdrop` 二次折射，严守零 Glass-on-Glass 铁律；
+ * - 内部次级胶囊统一采用 `useThinOverlayOnly = true`，主「保存」按钮采用 `#0A84FF` `Tinted(IceBlue)` 冰晶蓝着色玻璃；
+ * - 全部字号/描边/底衬滑块与开关接入 Lift-to-Glass 透明折射透镜交互，并保留未保存修改拦截保护。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -284,7 +293,7 @@ fun SubtitleStyleSheet(
     onImportFontClick: () -> Unit,
     modifier: Modifier = Modifier,
     backdrop: Backdrop = LocalContentBackdrop.current,
-    sampleText: String = "Liquid Player · 液态玻璃字幕预览\nClear refraction without blur",
+    sampleText: String = "Liquid Player · 液态玻璃字幕预览\nSpatial Liquid Glass Subtitle",
 ) {
     var draft by remember { mutableStateOf(initialStyle) }
     var showUnsavedGuard by remember { mutableStateOf(false) }
@@ -311,7 +320,11 @@ fun SubtitleStyleSheet(
     }
 
     BackHandler(enabled = true) {
-        handleRequestClose()
+        if (showUnsavedGuard) {
+            showUnsavedGuard = false
+        } else {
+            handleRequestClose()
+        }
     }
 
     val textColorPresets = remember {
@@ -337,24 +350,42 @@ fun SubtitleStyleSheet(
         )
     }
 
+    val sheetShape = remember { ContinuousRoundedCornerShape(28.dp) }
+    val guardShape = remember { ContinuousRoundedCornerShape(26.dp) }
+
+    CompositionLocalProvider(LocalContentBackdrop provides backdrop) {
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.50f))
+            .background(Color.Black.copy(alpha = 0.34f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = ::handleRequestClose,
+            )
             .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.systemBars))
             .padding(14.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        LiquidModalGlassPanel(
+        Column(
             modifier = Modifier
                 .widthIn(max = 540.dp)
-                .fillMaxWidth(),
-            shape = ContinuousRoundedCornerShape(28.dp),
-            backdrop = backdrop,
-            spec = LiquidGlassSpecs.Modal,
-            forceDarkGlass = true,
-            contentModifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-        ) { surfaceBackdrop ->
+                .fillMaxWidth()
+                .liquidGlass(
+                    shape = sheetShape,
+                    backdrop = backdrop,
+                    spec = LiquidGlassSpecs.Modal,
+                    forceDarkGlass = true,
+                    variant = LiquidGlassVariant.RegularThick,
+                )
+                .clip(sheetShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+        ) {
             // 顶部标题栏
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -381,7 +412,7 @@ fun SubtitleStyleSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 实时预览画布（模拟电影画面明暗纹理）
+            // 实时预览画布（模拟电影画面明暗光影纹理）
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -391,6 +422,11 @@ fun SubtitleStyleSheet(
                         Brush.linearGradient(
                             colors = listOf(Color(0xFF0F172A), Color(0xFF334155), Color(0xFF1E293B)),
                         )
+                    )
+                    .border(
+                        width = 0.5.dp,
+                        color = Color.White.copy(alpha = 0.10f),
+                        shape = ContinuousRoundedCornerShape(16.dp),
                     )
                     .padding(10.dp),
                 contentAlignment = when (draft.alignment) {
@@ -404,7 +440,7 @@ fun SubtitleStyleSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 可滚动深度自定义选项区
+            // 可滚动深度自定义选项区（零 Glass-on-Glass 嵌套）
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -412,7 +448,7 @@ fun SubtitleStyleSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // 1. 字号
+                // 1. 字号（Lift-to-Glass 滑块）
                 StyleSliderRow(
                     label = liquidText("字号", "Size"),
                     valueText = "${draft.fontSizeSp.roundToInt()} sp",
@@ -470,19 +506,19 @@ fun SubtitleStyleSheet(
                         icon = Icons.Rounded.FontDownload,
                         onClick = onImportFontClick,
                         forceDarkGlass = true,
-                        backdrop = surfaceBackdrop,
+                        useThinOverlayOnly = true,
                     )
                     if (!draft.customFontPath.isNullOrBlank()) {
                         LiquidCapsuleButton(
                             text = liquidText("清除", "Clear"),
                             onClick = { draft = draft.copy(customFontPath = null, customFontName = null) },
                             forceDarkGlass = true,
-                            backdrop = surfaceBackdrop,
+                            useThinOverlayOnly = true,
                         )
                     }
                 }
 
-                // 4. 对齐方式
+                // 4. 对齐方式（内嵌 ThinOverlay 轨道分段控件）
                 Text(
                     text = liquidText("对齐方式", "Alignment"),
                     color = Color.White.copy(alpha = 0.85f),
@@ -498,7 +534,6 @@ fun SubtitleStyleSheet(
                     onSelect = { idx -> draft = draft.copy(alignment = SubtitleAlignment.entries[idx]) },
                     height = 38.dp,
                     forceDarkGlass = true,
-                    backdrop = surfaceBackdrop,
                 )
 
                 LiquidGlassDivider(horizontalPadding = 0.dp, forceDarkGlass = true)
@@ -592,9 +627,12 @@ fun SubtitleStyleSheet(
                     )
                     Text(
                         text = if (draft.syncOffsetMs >= 0L) "+${draft.syncOffsetMs} ms" else "${draft.syncOffsetMs} ms",
-                        color = Color(0xFF38BDF8),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF64D2FF),
+                        style = TextStyle(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum",
+                        ),
                     )
                 }
                 FlowRow(
@@ -612,7 +650,7 @@ fun SubtitleStyleSheet(
                                 }
                             },
                             forceDarkGlass = true,
-                            backdrop = surfaceBackdrop,
+                            useThinOverlayOnly = true,
                         )
                     }
                 }
@@ -622,7 +660,7 @@ fun SubtitleStyleSheet(
             LiquidGlassDivider(horizontalPadding = 0.dp, forceDarkGlass = true)
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 底部保存 / 恢复默认 / 取消栏
+            // 底部保存 / 恢复默认 / 取消栏（单一主行动点采用 #0A84FF 冰晶蓝 Tinted）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -631,43 +669,58 @@ fun SubtitleStyleSheet(
                     text = liquidText("恢复默认", "Reset"),
                     onClick = { draft = SubtitleStyleUi() },
                     forceDarkGlass = true,
-                    backdrop = surfaceBackdrop,
+                    useThinOverlayOnly = true,
                 )
                 LiquidCapsuleButton(
                     text = liquidText("取消", "Cancel"),
                     onClick = ::handleRequestClose,
                     forceDarkGlass = true,
-                    backdrop = surfaceBackdrop,
+                    useThinOverlayOnly = true,
                 )
                 LiquidCapsuleButton(
                     text = liquidText("保存", "Save"),
                     onClick = { onSave(draft) },
                     emphasized = true,
+                    tintVariant = LiquidGlassVariant.Tinted(LiquidGlassVariant.Tinted.IceBlue),
                     forceDarkGlass = true,
-                    backdrop = surfaceBackdrop,
+                    backdrop = backdrop,
                 )
             }
         }
 
-        // 未保存修改拦截提示弹层
+        // 未保存修改拦截提示弹层（独立 RegularThick 浮层，无二次嵌套折射）
         if (showUnsavedGuard) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.56f)),
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { showUnsavedGuard = false },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                LiquidModalGlassPanel(
+                Column(
                     modifier = Modifier
                         .padding(24.dp)
                         .widthIn(max = 380.dp)
-                        .fillMaxWidth(),
-                    shape = ContinuousRoundedCornerShape(26.dp),
-                    backdrop = backdrop,
-                    spec = LiquidGlassSpecs.Modal,
-                    forceDarkGlass = true,
-                    contentModifier = Modifier.padding(20.dp),
-                ) { innerBackdrop ->
+                        .fillMaxWidth()
+                        .liquidGlass(
+                            shape = guardShape,
+                            backdrop = backdrop,
+                            spec = LiquidGlassSpecs.Modal,
+                            forceDarkGlass = true,
+                            variant = LiquidGlassVariant.RegularThick,
+                        )
+                        .clip(guardShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                        .padding(22.dp),
+                ) {
                     Text(
                         text = liquidText("放弃未保存的字幕修改？", "Discard Unsaved Changes?"),
                         color = Color.White,
@@ -682,8 +735,9 @@ fun SubtitleStyleSheet(
                         ),
                         color = Color.White.copy(alpha = 0.78f),
                         fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -693,7 +747,7 @@ fun SubtitleStyleSheet(
                             text = liquidText("继续编辑", "Keep Editing"),
                             onClick = { showUnsavedGuard = false },
                             forceDarkGlass = true,
-                            backdrop = innerBackdrop,
+                            useThinOverlayOnly = true,
                         )
                         LiquidCapsuleButton(
                             text = liquidText("放弃", "Discard"),
@@ -702,7 +756,7 @@ fun SubtitleStyleSheet(
                                 onDismiss()
                             },
                             forceDarkGlass = true,
-                            backdrop = innerBackdrop,
+                            useThinOverlayOnly = true,
                         )
                         LiquidCapsuleButton(
                             text = liquidText("保存", "Save"),
@@ -711,13 +765,15 @@ fun SubtitleStyleSheet(
                                 onSave(draft)
                             },
                             emphasized = true,
+                            tintVariant = LiquidGlassVariant.Tinted(LiquidGlassVariant.Tinted.IceBlue),
                             forceDarkGlass = true,
-                            backdrop = innerBackdrop,
+                            backdrop = backdrop,
                         )
                     }
                 }
             }
         }
+    }
     }
 }
 
@@ -740,8 +796,11 @@ private fun StyleSliderRow(
             Text(
                 text = valueText,
                 color = Color.White.copy(alpha = 0.78f),
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
+                style = TextStyle(
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
             )
         }
         LiquidGlassSlider(
@@ -775,17 +834,30 @@ private fun ColorSwatchRow(
             colors.forEach { argb ->
                 val isSelected = argb == selectedArgb
                 val swatchColor = Color(argb)
+                val swatchInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .size(30.dp)
+                        .liquidTouchFeedback(
+                            expandScale = 1.08f,
+                            interactionSource = swatchInteraction,
+                        )
                         .clip(CircleShape)
                         .background(swatchColor)
                         .border(
                             width = if (isSelected) 2.5.dp else 1.dp,
-                            color = if (isSelected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.45f),
+                            color = if (isSelected) {
+                                LiquidGlassVariant.Tinted.IceBlue
+                            } else {
+                                Color.White.copy(alpha = 0.42f)
+                            },
                             shape = CircleShape,
                         )
-                        .clickable { onSelect(argb) },
+                        .clickable(
+                            interactionSource = swatchInteraction,
+                            indication = null,
+                            onClick = { onSelect(argb) },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isSelected) {

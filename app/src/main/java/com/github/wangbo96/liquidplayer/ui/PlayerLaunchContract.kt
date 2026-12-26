@@ -12,8 +12,11 @@ import com.github.wangbo96.liquidplayer.player.PlaybackQueueItem
 import com.github.wangbo96.liquidplayer.vault.VaultCipherDataSource
 import java.util.concurrent.atomic.AtomicLong
 
+private val launchRequestIdGenerator = AtomicLong(1L)
+
 /**
  * 播放页启动参数解析结果。
+ * 附带单调递增的 [requestId]，避免多次从通知栏或迷你条恢复同一会话时被 StateFlow 等值去重吞掉。
  */
 data class PlayerLaunchRequest(
     val queue: List<PlaybackQueueItem>,
@@ -21,6 +24,7 @@ data class PlayerLaunchRequest(
     val isPrivateVideo: Boolean,
     val resumeActiveBackgroundSession: Boolean,
     val folderPathsById: Map<String, String> = emptyMap(),
+    val requestId: Long = launchRequestIdGenerator.getAndIncrement(),
 )
 
 /**

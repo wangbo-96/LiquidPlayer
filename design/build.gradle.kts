@@ -53,4 +53,5 @@ dependencies {
     api(libs.coil.video)
 
     debugImplementation(libs.compose.ui.tooling)
+    testImplementation(libs.junit)
 }

@@ -24,6 +24,16 @@ enum class VideoSectionTab {
 }
 
 /**
+ * iOS 26 分离式悬浮底栏四个一级目的地：全部视频 / 文件夹 / 片单 / 设置。
+ */
+enum class MainDestination {
+    AllVideos,
+    Folders,
+    Playlists,
+    Settings,
+}
+
+/**
  * 媒体库展示视图模式：列表视图 / 双列网格（统一作用于全部视频、文件夹与片单）。
  */
 enum class VideoViewMode {
@@ -80,6 +90,15 @@ enum class ResumeStrategy {
     AlwaysResume,
     AskEveryTime,
     StartFromBeginning,
+}
+
+/**
+ * 播放页退至后台（按 Home / 切换应用 / 锁屏）时的默认行为。
+ */
+enum class BackgroundPlayBehavior {
+    Pause,
+    AutoPip,
+    BackgroundAudio,
 }
 
 /**
@@ -474,12 +493,11 @@ data class AppSettingsUi(
     // 播放偏好
     val defaultDecoder: DecoderMode = DecoderMode.Hardware,
     val resumeStrategy: ResumeStrategy = ResumeStrategy.AlwaysResume,
-    val autoPipEnabled: Boolean = true,
+    val backgroundPlayBehavior: BackgroundPlayBehavior = BackgroundPlayBehavior.AutoPip,
     val autoPlayNext: Boolean = true,
     val rememberSpeed: Boolean = true,
     val rememberBrightness: Boolean = false,
     val rememberAspectRatio: Boolean = true,
-    val rememberBackgroundPlay: Boolean = false,
     val showTopBarClock: Boolean = true,
     val showTopBarBattery: Boolean = true,
     val showRemainingTime: Boolean = false,

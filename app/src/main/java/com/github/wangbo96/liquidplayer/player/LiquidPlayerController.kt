@@ -472,8 +472,24 @@ class LiquidPlayerController(
 
     fun pause() {
         if (isReleased) return
+        wasPlayingBeforeScrubbing = false
         exoPlayer.pause()
         refreshSnapshot()
+    }
+
+    /**
+     * 返回退出播放页时立即停止声音并结束可能激活的拖动预览态，
+     * 同时完整保留当前播放位置与轨道快照供退出前落盘。
+     */
+    fun pauseImmediatelyForExit() {
+        if (isReleased) return
+        wasPlayingBeforeScrubbing = false
+        exoPlayer.pause()
+        if (isScrubbing) {
+            endScrubbing(commit = true)
+        } else {
+            refreshSnapshot()
+        }
     }
 
     fun togglePlayPause() {
@@ -483,6 +499,19 @@ class LiquidPlayerController(
         } else {
             play()
         }
+    }
+
+    /**
+     * 当前是否处于有效播放中（含正常播放及缓冲续播，排除空队列、暂停与播完态）。
+     */
+    fun isPlaybackActiveForBackground(): Boolean {
+        if (isReleased) return false
+        if (_state.value.currentItem == null) return false
+        val playbackState = exoPlayer.playbackState
+        if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+            return false
+        }
+        return exoPlayer.isPlaying || exoPlayer.playWhenReady
     }
 
     fun seekTo(positionMs: Long) {
@@ -1019,7 +1048,7 @@ class LiquidPlayerController(
             .setExtensionRendererMode(extensionMode)
             .setEnableDecoderFallback(true)
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(appContext)
+        val mediaSourceFactory = DefaultMediaSourceFactory(appContext, LiquidExtractorsFactory())
             .setDataSourceFactory(dataSourceFactory)
 
         // 针对本地视频优化缓冲：保留 10 秒后向内存缓冲加速回拖，降低起播阈值让松手后秒级续播
