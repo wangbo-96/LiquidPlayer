@@ -539,9 +539,11 @@ fun LiquidModalHost(
             key(modal.id) {
                 val isCustom = modal is LiquidModalRequest.Custom
                 val isBottomSheet = modal is LiquidModalRequest.BottomSheet
-                val needScrimBackdrop = usesRealtimeBackdrop && layerScrimColor.alpha > 0.005f
+                // 固定 rememberLayerBackdrop 槽位：仅随同一 modal.id 恒定的 usesRealtimeBackdrop/isCustom 决定，
+                // 避免在弹窗退场与新弹窗同帧入栈导致 hasUpperModal 由 false 变为 true 时触发 Compose 槽位错位崩溃。
+                val needScrimBackdrop = usesRealtimeBackdrop && !isCustom
                 val layerScrimBackdrop = if (needScrimBackdrop) rememberLayerBackdrop() else null
-                val lowerModalBackdrop = if (hasUpperModal && usesRealtimeBackdrop) rememberLayerBackdrop() else null
+                val lowerModalBackdrop = if (usesRealtimeBackdrop) rememberLayerBackdrop() else null
 
                 val scrimEnter = when {
                     isCustom -> EnterTransition.None
@@ -758,7 +760,7 @@ fun LiquidModalHost(
                     }
                 }
 
-                accumulatedBackdrop = if (hasUpperModal && lowerModalBackdrop != null) {
+                accumulatedBackdrop = if (lowerModalBackdrop != null) {
                     rememberCombinedBackdrop(currentModalBackdrop, lowerModalBackdrop)
                 } else {
                     currentModalBackdrop

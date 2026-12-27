@@ -39,8 +39,8 @@ android {
         applicationId = "com.github.wangbo96.liquidplayer"
         minSdk = 24
         targetSdk = 35
-        versionCode = 10200
-        versionName = "1.2.0"
+        versionCode = 10201
+        versionName = "1.2.1"
 
         // GitHub Releases 自更新清单地址（指向最新正式版的 update.json）
         buildConfigField(
