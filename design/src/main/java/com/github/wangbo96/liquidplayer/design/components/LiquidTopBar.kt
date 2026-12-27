@@ -1,5 +1,15 @@
 package com.github.wangbo96.liquidplayer.design.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -32,8 +42,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -63,6 +76,7 @@ import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpec
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.LiquidMotionSpecs
 import com.github.wangbo96.liquidplayer.design.glass.LocalChromeOpticalState
 import com.github.wangbo96.liquidplayer.design.glass.computeAdaptiveTintedGlassColors
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
@@ -374,16 +388,20 @@ fun LiquidTopBar(
             when {
                 navigationIcon != null -> {
                     Box(
-                        modifier = Modifier
-                            .size(SplitTopBarButtonSize)
-                            .liquidGlass(
-                                shape = CircleShape,
-                                backdrop = backdrop,
-                                spec = spec,
-                                variant = LiquidGlassVariant.RegularThin,
-                            ),
+                        modifier = Modifier.size(SplitTopBarButtonSize),
                         contentAlignment = Alignment.Center,
                     ) {
+                        // 独立背景玻璃层：避免 DrawBackdropNode 内部 clip 裁掉导航图标按钮焦散溢光
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .liquidGlass(
+                                    shape = CircleShape,
+                                    backdrop = backdrop,
+                                    spec = spec,
+                                    variant = LiquidGlassVariant.RegularThin,
+                                ),
+                        )
                         CompositionLocalProvider(LocalContentColor provides colors.textPrimary) {
                             navigationIcon()
                         }
@@ -412,31 +430,43 @@ fun LiquidTopBar(
             }
 
             if (wrapTitleInCapsule) {
-                Row(
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = SplitTopBarButtonSize)
-                        .liquidGlass(
-                            shape = ContinuousRoundedCornerShape(50),
-                            backdrop = backdrop,
-                            spec = LiquidGlassSpecs.RegularThin,
-                            variant = LiquidGlassVariant.RegularThin,
-                        )
-                        .padding(start = 14.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .heightIn(min = SplitTopBarButtonSize),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
+                    // 独立背景玻璃层：避免 DrawBackdropNode 内部 clip 裁掉标题胶囊右侧按钮焦散溢光
                     Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .liquidGlass(
+                                shape = ContinuousRoundedCornerShape(50),
+                                backdrop = backdrop,
+                                spec = LiquidGlassSpecs.RegularThin,
+                                variant = LiquidGlassVariant.RegularThin,
+                            ),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = SplitTopBarButtonSize)
+                            .padding(start = 14.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        titleContent()
-                    }
-                    CompositionLocalProvider(LocalContentColor provides colors.textPrimary) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            content = actions,
-                        )
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            titleContent()
+                        }
+                        CompositionLocalProvider(LocalContentColor provides colors.textPrimary) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                content = actions,
+                            )
+                        }
                     }
                 }
             } else {
@@ -558,10 +588,21 @@ fun LiquidIconButton(
 ) {
     val colors = LiquidPlayerTheme.colors
     val isNight = forceDarkGlass || LocalIsNight.current
+    val a11y = LocalLiquidAccessibility.current
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val focusRingColor = (if (forceDarkGlass) Color.White else colors.primary).copy(
         alpha = if (isNight) 0.90f else 0.85f,
+    )
+    val animatedEnabledAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.42f,
+        animationSpec = if (a11y.reduceMotion) tween(0) else LiquidMotionSpecs.ButtonSmoothFadeSpec,
+        label = "liquid_icon_btn_enabled_alpha",
+    )
+    val animatedTint by animateColorAsState(
+        targetValue = tint,
+        animationSpec = if (a11y.reduceMotion) tween(0) else LiquidMotionSpecs.ButtonStateColorSpec,
+        label = "liquid_icon_btn_tint",
     )
 
     val glassModifier = if (useGlassBackground) {
@@ -618,7 +659,7 @@ fun LiquidIconButton(
             modifier = Modifier
                 .size(size)
                 .graphicsLayer {
-                    alpha = if (enabled) 1f else 0.42f
+                    alpha = animatedEnabledAlpha
                 }
                 .liquidTouchFeedback(
                     enabled = enabled,
@@ -629,12 +670,37 @@ fun LiquidIconButton(
                 .then(focusRingModifier),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = tint,
-                modifier = Modifier.size(iconSize),
-            )
+            if (a11y.reduceMotion) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = animatedTint,
+                    modifier = Modifier.size(iconSize),
+                )
+            } else {
+                AnimatedContent(
+                    targetState = icon,
+                    transitionSpec = {
+                        (scaleIn(
+                            initialScale = 0.72f,
+                            animationSpec = LiquidMotionSpecs.ButtonBounceSpring,
+                        ) + fadeIn(animationSpec = tween(durationMillis = 120))) togetherWith
+                            (scaleOut(
+                                targetScale = 0.76f,
+                                animationSpec = tween(durationMillis = 95),
+                            ) + fadeOut(animationSpec = tween(durationMillis = 90)))
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "liquid_icon_btn_morph",
+                ) { targetIcon ->
+                    Icon(
+                        imageVector = targetIcon,
+                        contentDescription = contentDescription,
+                        tint = animatedTint,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+            }
         }
     }
 }
@@ -689,11 +755,39 @@ fun LiquidCapsuleButton(
     }
 
     val normalTextColor = if (forceDarkGlass) Color(0xFFF1F5F9) else colors.textPrimary
-    val contentColor = when {
+    val targetContentColor = when {
         tintedColors != null -> tintedColors.onTintContent
         useThinOverlayOnly && emphasized -> if (isNight) Color.White else colors.primary
         emphasized -> if (forceDarkGlass) Color(0xFF0F172A) else colors.onPrimary
         else -> normalTextColor
+    }
+    val contentColor by animateColorAsState(
+        targetValue = targetContentColor,
+        animationSpec = if (a11y.reduceMotion) tween(0) else LiquidMotionSpecs.ButtonStateColorSpec,
+        label = "liquid_capsule_content_color",
+    )
+    val animatedEnabledAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.45f,
+        animationSpec = if (a11y.reduceMotion) tween(0) else LiquidMotionSpecs.ButtonSmoothFadeSpec,
+        label = "liquid_capsule_enabled_alpha",
+    )
+    // 按钮选中/强调态或色调变化时触发一次轻盈的弹性回弹缩放脉冲
+    val stateBounceScale = remember { Animatable(1f) }
+    var hasInitializedStateBounce by remember { mutableStateOf(false) }
+    LaunchedEffect(emphasized, tintVariant?.seedColor, a11y.reduceMotion) {
+        if (!hasInitializedStateBounce) {
+            hasInitializedStateBounce = true
+            return@LaunchedEffect
+        }
+        if (a11y.reduceMotion) {
+            stateBounceScale.snapTo(1f)
+            return@LaunchedEffect
+        }
+        stateBounceScale.snapTo(if (emphasized) 0.92f else 0.96f)
+        stateBounceScale.animateTo(
+            targetValue = 1f,
+            animationSpec = LiquidMotionSpecs.ButtonElasticSpring,
+        )
     }
     val focusRingColor = (tintedColors?.onTintContent ?: colors.primary).copy(alpha = 0.88f)
 
@@ -739,7 +833,12 @@ fun LiquidCapsuleButton(
     Row(
         modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .graphicsLayer {
+                alpha = animatedEnabledAlpha
+                val s = stateBounceScale.value
+                scaleX = s
+                scaleY = s
+            }
             .liquidTouchFeedback(
                 enabled = enabled,
                 expandScale = 1.05f,

@@ -40,9 +40,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -63,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousCapsuleShape
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.buildIosContinuousRoundedRectPath
 import com.github.wangbo96.liquidplayer.design.glass.evaluateCubicBezierY
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
 import com.github.wangbo96.liquidplayer.design.glass.readAnimatorDurationScale
@@ -323,15 +322,13 @@ fun LiquidToastHost(
                             val top = (fullH - curH) * 0.5f
                             val corner = min(curW, curH) * 0.5f
 
-                            clipPillPath.reset()
-                            clipPillPath.addRoundRect(
-                                RoundRect(
-                                    left = left,
-                                    top = top,
-                                    right = left + curW,
-                                    bottom = top + curH,
-                                    cornerRadius = CornerRadius(corner, corner),
-                                )
+                            buildIosContinuousRoundedRectPath(
+                                outPath = clipPillPath,
+                                left = left,
+                                top = top,
+                                right = left + curW,
+                                bottom = top + curH,
+                                topLeftRadius = corner,
                             )
                             clipPath(clipPillPath) {
                                 this@drawWithContent.drawContent()

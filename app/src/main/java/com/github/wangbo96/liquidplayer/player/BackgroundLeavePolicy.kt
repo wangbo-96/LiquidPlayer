@@ -26,16 +26,37 @@ internal enum class PlayerStopAction {
 
 /**
  * 判断是否应向系统开启自动进入画中画 (PiP)。
+ * 隐私红线：私密保险箱视频严禁自动进入画中画悬浮在桌面继续播放。
  */
 internal fun shouldEnableAutoPip(
     behavior: BackgroundLeaveBehavior,
     isPlaybackActive: Boolean,
     isSwitchingToBackgroundAudio: Boolean,
     isLaunchingSystemPicker: Boolean,
+    isPrivateVideo: Boolean = false,
 ): Boolean {
     return behavior == BackgroundLeaveBehavior.AUTO_PIP &&
         isPlaybackActive &&
         !isSwitchingToBackgroundAudio &&
+        !isLaunchingSystemPicker &&
+        !isPrivateVideo
+}
+
+/**
+ * 判断播放私密保险箱视频的 `PlayerActivity` 进入 `onStop()` 时是否应立即停止播放、
+ * 关闭播放页并退出保险箱回到主界面：
+ * - 仅作用于私密保险箱视频，普通视频保持既有的画中画/后台伴音/恢复播放策略；
+ * - 配置变更（如旋转屏幕）、按返回键退出（回到保险箱列表）或打开系统文件选择器时绝不误退保险箱。
+ */
+internal fun shouldExitVaultOnBackgroundStop(
+    isPrivateVideo: Boolean,
+    isChangingConfigurations: Boolean,
+    isFinishing: Boolean,
+    isLaunchingSystemPicker: Boolean,
+): Boolean {
+    return isPrivateVideo &&
+        !isChangingConfigurations &&
+        !isFinishing &&
         !isLaunchingSystemPicker
 }
 
@@ -62,17 +83,110 @@ internal fun shouldPrepareBackgroundAudioOnLeave(
 }
 
 /**
+ * 判断系统广播 `ACTION_CLOSE_SYSTEM_DIALOGS` 的 `reason` 字段是否表示用户触发了返回桌面或最近任务手势/按键。
+ * 严格排除通知栏下拉、电源菜单、语音助手等非切出应用的弹窗原因，避免误停声音。
+ */
+internal fun isHomeOrRecentsSystemDialogReason(reason: String?): Boolean {
+    return when (reason?.trim()?.lowercase()) {
+        "homekey",
+        "home",
+        "fs_gesture",
+        "recentapps",
+        "gesture" -> true
+        else -> false
+    }
+}
+
+/**
+ * 判断播放页在 `onUserLeaveHint()` 或收到返回桌面/手势系统广播时是否应立即停止声音：
+ * - 配置变更、主动切入后台伴音、打开系统文件选择器/权限弹窗或正在/已处于画中画时保持现状；
+ * - 私密保险箱视频一律立即停声，防止返回桌面动画期间继续发声；
+ * - 退至后台策略为 [BackgroundLeaveBehavior.PAUSE] 时立即停声；
+ * - 策略为 [BackgroundLeaveBehavior.AUTO_PIP] 但当前不满足自动画中画条件（如未在播放或系统不支持/禁用了画中画权限）时立即停声；
+ * - 策略为 [BackgroundLeaveBehavior.BACKGROUND_AUDIO] 时保持播放，交由后续 `onStop()` 转入后台伴音。
+ */
+internal fun shouldPauseImmediatelyOnUserLeave(
+    behavior: BackgroundLeaveBehavior,
+    isPrivateVideo: Boolean,
+    isFinishing: Boolean,
+    isChangingConfigurations: Boolean,
+    isSwitchingToBackgroundAudio: Boolean,
+    isLaunchingSystemPicker: Boolean,
+    isInPipMode: Boolean,
+    isEnteringManualPip: Boolean,
+    canAutoPip: Boolean,
+    isPipCapable: Boolean,
+): Boolean {
+    if (isChangingConfigurations || isSwitchingToBackgroundAudio) {
+        return false
+    }
+    if (isFinishing) {
+        return true
+    }
+    if (isLaunchingSystemPicker || isInPipMode || isEnteringManualPip) {
+        return false
+    }
+    if (isPrivateVideo) {
+        return true
+    }
+    return when (behavior) {
+        BackgroundLeaveBehavior.PAUSE -> true
+        BackgroundLeaveBehavior.AUTO_PIP -> !(canAutoPip && isPipCapable)
+        BackgroundLeaveBehavior.BACKGROUND_AUDIO -> false
+    }
+}
+
+/**
  * 判断播放页在 `onPause()` 时是否应立即停止播放声音：
  * - 返回退出播放页（`isFinishing`）且并非主动切入后台伴音或配置变更时，必须立即暂停，
  *   避免等待退场动画与横竖屏切换彻底完成进入 `onStop()` 后才停声；
- * - 切后台自动画中画、自动后台伴音或手动点击「后台听音」均返回 false，交由既有保活链路处理。
+ * - 兜底部分手势导航启动器在滑回桌面时跳过 `onUserLeaveHint()` 的场景以及电源键锁屏场景：
+ *   - 私密视频在非分屏或已息屏时立即停声；
+ *   - 策略为 [BackgroundLeaveBehavior.PAUSE] 且非分屏可见（或已息屏）时立即停声；
+ *   - 策略为 [BackgroundLeaveBehavior.AUTO_PIP] 在息屏锁屏或无法进入自动画中画时立即停声；
+ *   - 已处于画中画时仅在非后台伴音模式下息屏锁屏时立即停声；
+ * - 切后台自动画中画（条件满足）、自动后台伴音、手动点击「后台听音」或拉起系统选择器/权限弹窗时返回 false。
  */
 internal fun shouldPauseImmediatelyOnPause(
     isFinishing: Boolean,
     isChangingConfigurations: Boolean,
     isSwitchingToBackgroundAudio: Boolean,
+    behavior: BackgroundLeaveBehavior,
+    isPrivateVideo: Boolean,
+    isLaunchingSystemPicker: Boolean,
+    isInPipMode: Boolean,
+    isEnteringManualPip: Boolean,
+    isInMultiWindowMode: Boolean,
+    isScreenInteractive: Boolean,
+    canAutoPip: Boolean,
+    isPipCapable: Boolean,
 ): Boolean {
-    return isFinishing && !isChangingConfigurations && !isSwitchingToBackgroundAudio
+    if (isChangingConfigurations || isSwitchingToBackgroundAudio) {
+        return false
+    }
+    if (isFinishing) {
+        return true
+    }
+    if (isLaunchingSystemPicker || isEnteringManualPip) {
+        return false
+    }
+    if (isPrivateVideo) {
+        // 分屏（Android 7-9 无 multi-resume）点按另一窗口会触发 onPause 但视频仍可见；
+        // 息屏锁屏或非分屏离开时立即停声。
+        return !isInMultiWindowMode || !isScreenInteractive
+    }
+    if (isInPipMode) {
+        // 画中画正常处于 PAUSED 态，仅在非「自动后台伴音」模式下锁屏息屏时立即停声。
+        return !isScreenInteractive && behavior != BackgroundLeaveBehavior.BACKGROUND_AUDIO
+    }
+    if (isInMultiWindowMode && isScreenInteractive) {
+        return false
+    }
+    return when (behavior) {
+        BackgroundLeaveBehavior.PAUSE -> true
+        BackgroundLeaveBehavior.AUTO_PIP -> !isScreenInteractive || !(canAutoPip && isPipCapable)
+        BackgroundLeaveBehavior.BACKGROUND_AUDIO -> false
+    }
 }
 
 /**

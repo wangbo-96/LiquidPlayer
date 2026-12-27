@@ -182,32 +182,41 @@ fun CoverPickerOverlay(
             .padding(horizontal = 20.dp, vertical = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 460.dp)
-                .liquidGlass(
-                    shape = panelShape,
-                    backdrop = panelBackdrop,
-                    spec = LiquidGlassSpecs.Modal,
-                    variant = LiquidGlassVariant.RegularThick,
-                )
-                .clip(panelShape)
-                .then(
-                    // 仅在宿主未提供实时 Backdrop（如独立叠层或 Lightweight 档位）时补充柔和可读底衬
-                    if (!hasLiveBackdrop) {
-                        Modifier.background(
-                            colors.surface.copy(alpha = if (isNight) 0.86f else 0.90f)
-                        )
-                    } else {
-                        Modifier
-                    }
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
+                .widthIn(max = 460.dp),
+        ) {
+            // 独立背景玻璃层：避免 DrawBackdropNode 内部 clip 裁掉弹窗内按钮焦散溢光；兜底底衬自带 shape
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .liquidGlass(
+                        shape = panelShape,
+                        backdrop = panelBackdrop,
+                        spec = LiquidGlassSpecs.Modal,
+                        variant = LiquidGlassVariant.RegularThick,
+                    )
+                    .then(
+                        // 仅在宿主未提供实时 Backdrop（如独立叠层或 Lightweight 档位）时补充柔和可读底衬
+                        if (!hasLiveBackdrop) {
+                            Modifier.background(
+                                color = colors.surface.copy(alpha = if (isNight) 0.86f else 0.90f),
+                                shape = panelShape,
+                            )
+                        } else {
+                            Modifier
+                        }
+                    ),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
         ) {
@@ -510,6 +519,7 @@ fun CoverPickerOverlay(
                     )
                 }
             }
+        }
         }
     }
     }

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -30,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -141,6 +143,7 @@ class MainActivity : FragmentActivity() {
     private var pendingInstallApkFile: File? = null
 
     // 主库与私密保险箱导航状态提升至 Activity 级保存，避免播放页返回时因重建丢失当前页面与目录
+    private val currentTabState = mutableStateOf(MainTab.Video)
     private val isSearchActiveState = mutableStateOf(false)
     private val searchQueryFlow = MutableStateFlow("")
     private val currentFolderPathState = mutableStateOf<String?>(null)
@@ -150,6 +153,15 @@ class MainActivity : FragmentActivity() {
     private val currentVaultFolderIdState = mutableStateOf<String?>(null)
     private val pendingVaultImportFolderIdState = mutableStateOf<String?>(null)
     private val pendingVaultImportUrisState = mutableStateOf<List<Uri>>(emptyList())
+    private val vaultInstantCloseVersionState = mutableIntStateOf(0)
+
+    // 保险箱内合法子跳转标记（播放私密视频 / SAF 导入 / 分区存储删除确认 / 全文件权限设置），
+    // 防止因正常页内跳转触发 onUserLeaveHint/onStop 时误退出保险箱
+    private var isLaunchingVaultChildFlow: Boolean = false
+    private var hasPausedOrStoppedForVaultChildFlow: Boolean = false
+    // 离开至后台退出保险箱时延后至下次前台首帧再摘除 FLAG_SECURE，避免多任务快照截到残留私密帧
+    private var keepWindowSecureUntilResume: Boolean = false
+    private var activeBiometricCanceller: (() -> Unit)? = null
 
     private val unknownSourcesSettingsLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -193,6 +205,7 @@ class MainActivity : FragmentActivity() {
     private val vaultVideoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
+        clearVaultChildFlowState()
         if (uris.isNotEmpty()) {
             pendingVaultImportUrisState.value = uris
         }
@@ -201,6 +214,7 @@ class MainActivity : FragmentActivity() {
     private val scopedStorageSenderLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
+        clearVaultChildFlowState()
         val deleteKeys = pendingDeleteMediaKeys
         val renameTask = pendingRenameRequest
         val successMsg = pendingResultToastMessage
@@ -252,6 +266,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString(STATE_CURRENT_TAB, currentTabState.value.name)
         outState.putBoolean(STATE_IS_SEARCH_ACTIVE, isSearchActiveState.value)
         outState.putString(STATE_SEARCH_QUERY, searchQueryFlow.value)
         outState.putString(STATE_CURRENT_FOLDER_PATH, currentFolderPathState.value)
@@ -263,7 +278,9 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun restoreNavigationState(savedInstanceState: Bundle?) {
+        val forceExitVault = container.consumePendingExitVaultToMain()
         if (savedInstanceState == null) {
+            currentTabState.value = MainTab.Video
             container.setVaultSessionUnlocked(false)
             return
         }
@@ -275,6 +292,20 @@ class MainActivity : FragmentActivity() {
         } else {
             null
         }
+        val restoredTab = savedInstanceState.getString(STATE_CURRENT_TAB)?.let { raw ->
+            runCatching { MainTab.valueOf(raw) }.getOrNull()
+        } ?: MainTab.Video
+
+        if (forceExitVault) {
+            currentTabState.value = MainTab.Video
+            isVaultVisibleState.value = false
+            vaultModeState.value = VaultScreenMode.VerifyPin
+            currentVaultFolderIdState.value = null
+            pendingVaultImportFolderIdState.value = null
+            container.setVaultSessionUnlocked(false)
+            return
+        }
+        currentTabState.value = restoredTab
 
         val restoredVaultVisible = savedInstanceState.getBoolean(STATE_IS_VAULT_VISIBLE, false)
         if (!restoredVaultVisible) {
@@ -302,6 +333,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (container.consumePendingExitVaultToMain()) {
+            forceClosePrivateVaultToMain(keepSecureUntilResume = true)
+        }
         // 从后台切回前台时：若播放页正处于自动画中画或自动后台伴音，尽早直达原播放页（并自动关闭画中画）
         if (container.playerSessionStore.consumeAutoResumePlayerOnMainForeground()) {
             startActivity(PlayerLaunchContract.createResumeBackgroundIntent(this))
@@ -310,6 +344,20 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (hasPausedOrStoppedForVaultChildFlow) {
+            clearVaultChildFlowState()
+        }
+        if (container.consumePendingExitVaultToMain()) {
+            forceClosePrivateVaultToMain(keepSecureUntilResume = true)
+        }
+        if (keepWindowSecureUntilResume && !isVaultVisibleState.value) {
+            window.decorView.post {
+                if (!isDestroyed && !isFinishing && keepWindowSecureUntilResume && !isVaultVisibleState.value) {
+                    keepWindowSecureUntilResume = false
+                    applyWindowSecureFlag(false)
+                }
+            }
+        }
         if (container.playerSessionStore.consumeAutoResumePlayerOnMainForeground()) {
             startActivity(PlayerLaunchContract.createResumeBackgroundIntent(this))
             return
@@ -322,11 +370,65 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (shouldExitVaultOnMainUserLeave(
+                isVaultVisible = isVaultVisibleState.value,
+                isChangingConfigurations = isChangingConfigurations,
+                isFinishing = isFinishing,
+                isLaunchingVaultChildFlow = isLaunchingVaultChildFlow,
+            )
+        ) {
+            // 处于私密保险箱时触发返回桌面/切换多任务：立即退出保险箱，并暂留 FLAG_SECURE 保护离场快照
+            forceClosePrivateVaultToMain(keepSecureUntilResume = true)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (isLaunchingVaultChildFlow) {
+            hasPausedOrStoppedForVaultChildFlow = true
+        }
+        if (shouldExitVaultOnMainPause(
+                isVaultVisible = isVaultVisibleState.value,
+                isChangingConfigurations = isChangingConfigurations,
+                isFinishing = isFinishing,
+                isLaunchingVaultChildFlow = isLaunchingVaultChildFlow,
+                isScreenInteractive = isScreenInteractive(),
+            )
+        ) {
+            // 息屏锁屏不触发 onUserLeaveHint，在 onPause（早于 API 24-27 onSaveInstanceState）立即退出保险箱
+            forceClosePrivateVaultToMain(keepSecureUntilResume = true)
+        }
+    }
+
     override fun onStop() {
         super.onStop()
+        if (isLaunchingVaultChildFlow) {
+            hasPausedOrStoppedForVaultChildFlow = true
+        }
+        if (shouldExitVaultOnMainStop(
+                isVaultVisible = isVaultVisibleState.value,
+                isChangingConfigurations = isChangingConfigurations,
+                isFinishing = isFinishing,
+                isLaunchingVaultChildFlow = isLaunchingVaultChildFlow,
+            )
+        ) {
+            // 兜底部分手势导航跳过 onUserLeaveHint、来电切走或锁屏瞬态场景，确保进入后台前彻底退出保险箱
+            forceClosePrivateVaultToMain(keepSecureUntilResume = true)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                // API 24-27 上 onSaveInstanceState 早于 onStop，补写持久化退出标记防止后台被杀后误恢复
+                container.requestExitVaultToMain()
+            }
+        }
         if (!isChangingConfigurations) {
             container.playerSessionStore.onMainBackgroundedWhileInPip()
         }
+    }
+
+    override fun onDestroy() {
+        cancelActiveBiometricPrompt()
+        super.onDestroy()
     }
 
     @Composable
@@ -358,7 +460,7 @@ class MainActivity : FragmentActivity() {
         val searchQuery by searchQueryFlow.collectAsState()
         var isSearchActive by isSearchActiveState
 
-        var currentTab by rememberSaveable { mutableStateOf(MainTab.Video) }
+        var currentTab by currentTabState
         var sectionTab by rememberSaveable {
             mutableStateOf(prefs.defaultVideoSection.toUiVideoSection())
         }
@@ -513,6 +615,18 @@ class MainActivity : FragmentActivity() {
             onDispose {
                 if (!isVaultVisible) {
                     applyWindowSecureFlag(false)
+                }
+            }
+        }
+
+        // 从播放保险箱视频返回桌面后再打开应用时，同步清理残留的保险箱临时态与封面选帧弹窗
+        val vaultInstantCloseVersion by vaultInstantCloseVersionState
+        LaunchedEffect(vaultInstantCloseVersion) {
+            if (vaultInstantCloseVersion > 0) {
+                vaultErrorMessage = null
+                pendingMoveToVaultAfterPin = null
+                if (coverPickerTarget is CoverPickerTarget.Vault) {
+                    closeCoverPicker()
                 }
             }
         }
@@ -689,7 +803,7 @@ class MainActivity : FragmentActivity() {
                                 } else {
                                     "已移入 $totalCount 个视频并移除原文件"
                                 }
-                                scopedStorageSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                launchScopedStorageSender(sender)
                             } else {
                                 toastHostState.enqueue("已移入保险箱，请手动清理原公开文件")
                             }
@@ -697,9 +811,7 @@ class MainActivity : FragmentActivity() {
                         recoverableSenders.isNotEmpty() -> {
                             pendingDeleteMediaKeys = recoverableKeys
                             pendingResultToastMessage = "已移入保险箱并移除公开原文件"
-                            scopedStorageSenderLauncher.launch(
-                                IntentSenderRequest.Builder(recoverableSenders.first()).build()
-                            )
+                            launchScopedStorageSender(recoverableSenders.first())
                         }
                         failedCount > 0 && completedCount == 0 -> {
                             toastHostState.enqueue("移入保险箱失败：${lastErrorMessage ?: "未知错误"}")
@@ -798,14 +910,12 @@ class MainActivity : FragmentActivity() {
                         if (sender != null) {
                             pendingDeleteMediaKeys = batch.pendingDeleteUris.map { it.toString() }
                             pendingResultToastMessage = "已移入 $importedCount 个视频并移除原文件"
-                            scopedStorageSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                            launchScopedStorageSender(sender)
                         }
                     } else if (batch.recoverableIntentSenders.isNotEmpty()) {
                         pendingDeleteMediaKeys = uris.map { it.toString() }
                         pendingResultToastMessage = "已移入 $importedCount 个视频并移除原文件"
-                        scopedStorageSenderLauncher.launch(
-                            IntentSenderRequest.Builder(batch.recoverableIntentSenders.first()).build()
-                        )
+                        launchScopedStorageSender(batch.recoverableIntentSenders.first())
                     }
                     triggerLibraryRefresh(silent = true)
                     toastHostState.enqueue("成功移入 $importedCount 个视频")
@@ -822,12 +932,17 @@ class MainActivity : FragmentActivity() {
             if (!prefs.vaultBiometricEnabled || !container.vaultAuthManager.canPromptBiometric()) {
                 return
             }
-            container.vaultAuthManager.authenticateWithBiometric(
+            cancelActiveBiometricPrompt()
+            activeBiometricCanceller = container.vaultAuthManager.authenticateWithBiometric(
                 activity = this@MainActivity,
                 title = getString(R.string.vault_biometric_title),
                 subtitle = getString(R.string.vault_biometric_subtitle),
                 negativeButtonText = getString(R.string.vault_biometric_fallback),
             ) { result ->
+                activeBiometricCanceller = null
+                if (!isVaultVisibleState.value) {
+                    return@authenticateWithBiometric
+                }
                 when (result) {
                     is BiometricAuthResult.Success -> {
                         vaultErrorMessage = null
@@ -857,6 +972,7 @@ class MainActivity : FragmentActivity() {
         ) {
             // 先同步挂载防截屏标记，确保保险箱首帧渲染前即已受 FLAG_SECURE 保护
             applyWindowSecureFlag(true)
+            clearVaultChildFlowState()
             vaultErrorMessage = null
             currentVaultFolderId = null
             pendingVaultImportFolderId = null
@@ -877,6 +993,9 @@ class MainActivity : FragmentActivity() {
         }
 
         fun closePrivateVault() {
+            cancelActiveBiometricPrompt()
+            clearVaultChildFlowState()
+            keepWindowSecureUntilResume = false
             isVaultVisible = false
             container.setVaultSessionUnlocked(false)
             vaultErrorMessage = null
@@ -1904,13 +2023,15 @@ class MainActivity : FragmentActivity() {
                     },
                 )
 
-                // 私密视频保险箱全屏液态玻璃页面（强制受 FLAG_SECURE 防截屏防偷窥保护）
-                AnimatedVisibility(
-                    visible = isVaultVisible,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                ) {
-                    PrivateVaultScreen(
+                // 私密视频保险箱全屏液态玻璃页面（强制受 FLAG_SECURE 防截屏防偷窥保护）；
+                // 通过 key(vaultInstantCloseVersion) 在从后台强制退出保险箱时跳过淡出动画，避免首帧短暂闪现私密内容
+                androidx.compose.runtime.key(vaultInstantCloseVersion) {
+                    AnimatedVisibility(
+                        visible = isVaultVisible,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                    ) {
+                        PrivateVaultScreen(
                         state = PrivateVaultUiState(
                             mode = vaultMode,
                             hasVaultPin = hasVaultPin,
@@ -2047,16 +2168,20 @@ class MainActivity : FragmentActivity() {
                             },
                             onAddVideosToVault = {
                                 pendingVaultImportFolderId = effectiveVaultFolderId
-                                vaultVideoPickerLauncher.launch(arrayOf("video/*"))
+                                launchVaultChildFlow {
+                                    vaultVideoPickerLauncher.launch(arrayOf("video/*"))
+                                }
                             },
                             onPlayVaultVideo = { video: VaultVideoUi, queue: List<VaultVideoUi> ->
-                                startActivity(
-                                    PlayerLaunchContract.createPlayVaultVideoIntent(
-                                        context = this@MainActivity,
-                                        targetVideo = video,
-                                        queue = queue,
+                                launchVaultChildFlow {
+                                    startActivity(
+                                        PlayerLaunchContract.createPlayVaultVideoIntent(
+                                            context = this@MainActivity,
+                                            targetVideo = video,
+                                            queue = queue,
+                                        )
                                     )
-                                )
+                                }
                             },
                             onEditVideoCover = { video: VaultVideoUi ->
                                 val entity = vaultEntities.firstOrNull { it.vaultId == video.id }
@@ -2263,10 +2388,14 @@ class MainActivity : FragmentActivity() {
                             onClearError = { vaultErrorMessage = null },
                         ),
                     )
+                    }
                 }
 
-                // 手动调整封面叠加层（树内渲染，在私密保险箱内可完整继承 FLAG_SECURE 防截屏保护）
-                val activeCoverTarget = coverPickerTarget
+                // 手动调整封面叠加层（树内渲染，在私密保险箱内可完整继承 FLAG_SECURE 防截屏保护；
+                // 保险箱退出时同步屏蔽私密视频封面选帧层，避免恢复主界面首帧短暂露帧）
+                val activeCoverTarget = coverPickerTarget?.takeUnless {
+                    it is CoverPickerTarget.Vault && !isVaultVisible
+                }
                 if (activeCoverTarget != null) {
                     androidx.compose.runtime.key(activeCoverTarget) {
                         val targetTitle = when (activeCoverTarget) {
@@ -2442,9 +2571,78 @@ class MainActivity : FragmentActivity() {
 
     private fun applyWindowSecureFlag(secure: Boolean) {
         if (secure) {
+            keepWindowSecureUntilResume = false
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
+        } else if (!keepWindowSecureUntilResume) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        val powerManager = getSystemService(PowerManager::class.java) ?: return true
+        return powerManager.isInteractive
+    }
+
+    private fun clearVaultChildFlowState() {
+        isLaunchingVaultChildFlow = false
+        hasPausedOrStoppedForVaultChildFlow = false
+    }
+
+    private fun cancelActiveBiometricPrompt() {
+        val cancel = activeBiometricCanceller
+        activeBiometricCanceller = null
+        cancel?.invoke()
+    }
+
+    private inline fun launchVaultChildFlow(block: () -> Unit) {
+        isLaunchingVaultChildFlow = true
+        hasPausedOrStoppedForVaultChildFlow = false
+        try {
+            block()
+        } catch (error: Throwable) {
+            clearVaultChildFlowState()
+            throw error
+        }
+    }
+
+    private fun launchScopedStorageSender(intentSender: android.content.IntentSender) {
+        if (isVaultVisibleState.value) {
+            launchVaultChildFlow {
+                scopedStorageSenderLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            }
+        } else {
+            scopedStorageSenderLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+        }
+    }
+
+    /**
+     * 处于私密保险箱界面或播放保险箱视频期间返回桌面/切后台/锁屏时立即卸载保险箱并切回主界面，
+     * 同时递增 [vaultInstantCloseVersionState] 跳过退出淡出动画防止短暂露帧。
+     *
+     * @param keepSecureUntilResume 为 true 时暂留 `FLAG_SECURE` 至下次回到前台首帧绘制后再清除，
+     * 防止退至后台与系统生成多任务快照期间暴露私密内容。
+     */
+    private fun forceClosePrivateVaultToMain(keepSecureUntilResume: Boolean = false) {
+        val wasVaultVisible = isVaultVisibleState.value
+        cancelActiveBiometricPrompt()
+        clearVaultChildFlowState()
+        isVaultVisibleState.value = false
+        vaultModeState.value = VaultScreenMode.VerifyPin
+        currentTabState.value = MainTab.Video
+        currentVaultFolderIdState.value = null
+        pendingVaultImportFolderIdState.value = null
+        pendingVaultImportUrisState.value = emptyList()
+        if (wasVaultVisible) {
+            vaultInstantCloseVersionState.intValue += 1
+        }
+        container.setVaultSessionUnlocked(false)
+        if (keepSecureUntilResume) {
+            if (wasVaultVisible) {
+                keepWindowSecureUntilResume = true
+            }
+        } else {
+            keepWindowSecureUntilResume = false
+            applyWindowSecureFlag(false)
         }
     }
 
@@ -2533,16 +2731,22 @@ class MainActivity : FragmentActivity() {
 
     private fun openAllFilesAccessSettings() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val fromVault = isVaultVisibleState.value
         val appSpecific = Intent(
             Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
             Uri.parse("package:$packageName"),
         )
-        runCatching {
+        if (fromVault) {
+            isLaunchingVaultChildFlow = true
+            hasPausedOrStoppedForVaultChildFlow = false
+        }
+        val launched = runCatching {
             startActivity(appSpecific)
-        }.onFailure {
-            runCatching {
-                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-            }
+        }.isSuccess || runCatching {
+            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }.isSuccess
+        if (fromVault && !launched) {
+            clearVaultChildFlowState()
         }
     }
 
@@ -2692,6 +2896,7 @@ class MainActivity : FragmentActivity() {
         // 主页二次返回确认退出的有效时间窗口（毫秒）
         const val EXIT_CONFIRM_WINDOW_MS = 2000L
 
+        const val STATE_CURRENT_TAB = "state_current_tab"
         const val STATE_IS_SEARCH_ACTIVE = "state_is_search_active"
         const val STATE_SEARCH_QUERY = "state_search_query"
         const val STATE_CURRENT_FOLDER_PATH = "state_current_folder_path"
@@ -2701,6 +2906,60 @@ class MainActivity : FragmentActivity() {
         const val STATE_CURRENT_VAULT_FOLDER_ID = "state_current_vault_folder_id"
         const val STATE_PENDING_VAULT_IMPORT_FOLDER_ID = "state_pending_vault_import_folder_id"
     }
+}
+
+/**
+ * 判断 `MainActivity.onUserLeaveHint()` 时是否应立即退出私密保险箱并切回主界面：
+ * - 用户按 Home、上滑返回桌面或切至多任务时立即退出，避免再次打开应用仍停留在保险箱界面；
+ * - 配置变更（旋转/切换深浅色）、页面主动结束或保险箱内合法子跳转（播放私密视频、SAF 导入、
+ *   分区存储确认弹窗、全文件权限设置页）均不误退。
+ */
+internal fun shouldExitVaultOnMainUserLeave(
+    isVaultVisible: Boolean,
+    isChangingConfigurations: Boolean,
+    isFinishing: Boolean,
+    isLaunchingVaultChildFlow: Boolean,
+): Boolean {
+    return isVaultVisible &&
+        !isChangingConfigurations &&
+        !isFinishing &&
+        !isLaunchingVaultChildFlow
+}
+
+/**
+ * 判断 `MainActivity.onPause()` 时是否应立即退出私密保险箱：
+ * - 仅在息屏锁屏（`!isScreenInteractive`）时提前退出（早于 API 24-27 的 `onSaveInstanceState`）；
+ * - 亮屏状态下的短暂失焦（如分屏点击另一应用窗口）不误退，交由 `onUserLeaveHint` 与 `onStop` 兜底。
+ */
+internal fun shouldExitVaultOnMainPause(
+    isVaultVisible: Boolean,
+    isChangingConfigurations: Boolean,
+    isFinishing: Boolean,
+    isLaunchingVaultChildFlow: Boolean,
+    isScreenInteractive: Boolean,
+): Boolean {
+    return isVaultVisible &&
+        !isChangingConfigurations &&
+        !isFinishing &&
+        !isLaunchingVaultChildFlow &&
+        !isScreenInteractive
+}
+
+/**
+ * 判断 `MainActivity.onStop()` 时是否应立即退出私密保险箱：
+ * - 兜底部分手势导航跳过 `onUserLeaveHint`、息屏锁屏或来电/外部应用覆盖导致完全退至后台的场景；
+ * - 配置变更、页面主动结束或保险箱内合法子跳转均不误退。
+ */
+internal fun shouldExitVaultOnMainStop(
+    isVaultVisible: Boolean,
+    isChangingConfigurations: Boolean,
+    isFinishing: Boolean,
+    isLaunchingVaultChildFlow: Boolean,
+): Boolean {
+    return isVaultVisible &&
+        !isChangingConfigurations &&
+        !isFinishing &&
+        !isLaunchingVaultChildFlow
 }
 
 /**

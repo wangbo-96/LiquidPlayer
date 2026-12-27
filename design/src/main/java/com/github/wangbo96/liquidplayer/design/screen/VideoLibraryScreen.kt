@@ -137,6 +137,7 @@ import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShap
 import com.github.wangbo96.liquidplayer.design.glass.ChromeOpticalSample
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.LiquidMotionSpecs
 import com.github.wangbo96.liquidplayer.design.glass.LiquidScrollEdgeEffect
 import com.github.wangbo96.liquidplayer.design.glass.LocalChromeOpticalState
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
@@ -1331,7 +1332,7 @@ fun VideoLibraryScreen(
                     )
                     val moreTriggerScale by animateFloatAsState(
                         targetValue = if (sortMenuExpanded && !reduceMotion) 0.72f else 1f,
-                        animationSpec = tween(durationMillis = if (sortMenuExpanded) 75 else 150),
+                        animationSpec = if (reduceMotion) tween(0) else LiquidMotionSpecs.ButtonElasticSpring,
                         label = "sort_menu_trigger_scale",
                     )
                     LiquidIconButton(
@@ -2033,14 +2034,14 @@ private fun CollapsibleRecentPlaysSection(
                     Column(
                         modifier = Modifier
                             .width(156.dp)
-                            .clip(itemShape)
                             .liquidPressHighlight(interactionSource, itemShape)
                             .clickable(
                                 role = Role.Button,
                                 interactionSource = interactionSource,
                                 indication = null,
                                 onClick = { onPlay(recent.video) },
-                            ),
+                            )
+                            .padding(bottom = 2.dp),
                     ) {
                         VideoThumbnailBox(
                             uri = recent.video.thumbnailUri ?: recent.video.contentUri,
@@ -2067,9 +2068,11 @@ private fun CollapsibleRecentPlaysSection(
                             color = colors.textSecondary,
                             style = TextStyle(
                                 fontSize = 11.sp,
+                                lineHeight = 15.sp,
                                 fontFeatureSettings = "tnum",
                             ),
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -2177,10 +2180,6 @@ private fun VideoListCard(
                     }
                     Text(
                         text = buildString {
-                            if (video.resolutionLabel.isNotBlank()) {
-                                append(video.resolutionLabel)
-                                append(" · ")
-                            }
                             append(formatFileSize(video.sizeBytes))
                             if (video.folderName.isNotBlank()) {
                                 append(" · ")
@@ -2341,13 +2340,7 @@ private fun VideoGridCard(
                         NewMediaDotBadge()
                     }
                     Text(
-                        text = buildString {
-                            if (video.resolutionLabel.isNotBlank()) {
-                                append(video.resolutionLabel)
-                                append(" · ")
-                            }
-                            append(formatFileSize(video.sizeBytes))
-                        },
+                        text = formatFileSize(video.sizeBytes),
                         color = colors.textSecondary,
                         fontSize = 11.5.sp,
                         maxLines = 1,

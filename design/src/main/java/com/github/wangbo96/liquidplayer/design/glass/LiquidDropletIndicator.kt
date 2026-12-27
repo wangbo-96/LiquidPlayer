@@ -712,6 +712,7 @@ fun LiquidDropletIndicator(
 
     val pillPath = remember { Path() }
     val rimPath = remember { Path() }
+    val domePath = remember { Path() }
 
     Canvas(
         modifier = modifier
@@ -755,7 +756,16 @@ fun LiquidDropletIndicator(
                 } else {
                     lerpFloat(0.22f, 0.44f, lift)
                 }
-                drawRoundRect(
+                buildIosContinuousRoundedRectPath(
+                    outPath = domePath,
+                    left = geom.leftPx + domeInsetX,
+                    top = domeTop,
+                    right = geom.rightPx - domeInsetX,
+                    bottom = domeBottom,
+                    topLeftRadius = geom.cornerRadiusPx * 0.65f,
+                )
+                drawPath(
+                    path = domePath,
                     brush = Brush.verticalGradient(
                         colors = listOf(
                             Color.White.copy(alpha = sheenAlpha),
@@ -764,9 +774,6 @@ fun LiquidDropletIndicator(
                         startY = domeTop,
                         endY = domeBottom,
                     ),
-                    topLeft = Offset(geom.leftPx + domeInsetX, domeTop),
-                    size = Size(geom.widthPx - domeInsetX * 2f, domeBottom - domeTop),
-                    cornerRadius = CornerRadius(geom.cornerRadiusPx * 0.65f, geom.cornerRadiusPx * 0.65f),
                 )
             }
         }
@@ -1089,14 +1096,22 @@ fun LiquidDropletTrack(
                             val rectH = (size.height - insetPx * 2f).coerceAtLeast(1f)
                             val ringRadius = min(rectH * 0.5f, 18.dp.toPx())
                             val ringStroke = Stroke(width = strokePx)
+                            val ringPath = Path().also { path ->
+                                buildIosContinuousRoundedRectPath(
+                                    outPath = path,
+                                    left = insetPx,
+                                    top = insetPx,
+                                    right = insetPx + rectW,
+                                    bottom = insetPx + rectH,
+                                    topLeftRadius = ringRadius,
+                                )
+                            }
                             onDrawWithContent {
                                 drawContent()
                                 if (slotFocused) {
-                                    drawRoundRect(
+                                    drawPath(
+                                        path = ringPath,
                                         color = focusRingColor,
-                                        topLeft = Offset(insetPx, insetPx),
-                                        size = Size(rectW, rectH),
-                                        cornerRadius = CornerRadius(ringRadius, ringRadius),
                                         style = ringStroke,
                                     )
                                 }

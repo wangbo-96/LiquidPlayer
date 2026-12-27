@@ -63,10 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -76,6 +73,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -125,6 +123,8 @@ import com.github.wangbo96.liquidplayer.design.glass.ContinuousCapsuleShape
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.LiquidMotionSpecs
+import com.github.wangbo96.liquidplayer.design.glass.buildIosContinuousRoundedRectPath
 import com.github.wangbo96.liquidplayer.design.glass.liquidTouchFeedback
 import com.github.wangbo96.liquidplayer.design.glass.toClipPath
 import com.github.wangbo96.liquidplayer.design.icons.rounded.ContentPaste
@@ -654,8 +654,8 @@ internal suspend fun executeLiquidSwitchChoreography(
                     targetValue = targetFrac,
                     initialVelocity = initialFracVelocity,
                     animationSpec = spring(
-                        dampingRatio = 0.78f,
-                        stiffness = 480f,
+                        dampingRatio = 0.62f,
+                        stiffness = 460f,
                         visibilityThreshold = 0.008f,
                     ),
                 )
@@ -693,8 +693,8 @@ internal suspend fun executeLiquidSwitchChoreography(
                 thumbFractionAnimatable.animateTo(
                     targetValue = targetFrac,
                     animationSpec = spring(
-                        dampingRatio = 0.74f,
-                        stiffness = 400f,
+                        dampingRatio = 0.62f,
+                        stiffness = 420f,
                         visibilityThreshold = 0.015f,
                     ),
                 )
@@ -712,8 +712,8 @@ internal suspend fun executeLiquidSwitchChoreography(
         liftAnimatable.animateTo(
             targetValue = 0f,
             animationSpec = spring(
-                dampingRatio = 0.80f,
-                stiffness = 560f,
+                dampingRatio = 0.64f,
+                stiffness = 520f,
                 visibilityThreshold = 0.005f,
             ),
         )
@@ -1080,6 +1080,7 @@ fun LiquidGlassSwitch(
             canUseRealtimeLens && liftAnimatable.value > 0.005f
         }
     }
+    val switchShapePath = remember { Path() }
 
     // 外层严格保持 64dp x 32dp 紧凑占位且不加 .clip()，允许 50dp x 38dp 液态玻璃透镜与柔影自然上下越界悬浮
     Box(
@@ -1118,14 +1119,19 @@ fun LiquidGlassSwitch(
                 val trackH = curMetrics.trackHeightDp.dp.toPx()
                 val trackTop = curMetrics.trackTopDp.dp.toPx()
                 val trackRadius = trackH * 0.5f
-                val trackCorner = CornerRadius(trackRadius, trackRadius)
 
                 // 底层全尺寸 64x28dp 中性灰轨道胶囊（静止态无任何虚假白边）
-                drawRoundRect(
+                buildIosContinuousRoundedRectPath(
+                    outPath = switchShapePath,
+                    left = 0f,
+                    top = trackTop,
+                    right = trackW,
+                    bottom = trackTop + trackH,
+                    topLeftRadius = trackRadius,
+                )
+                drawPath(
+                    path = switchShapePath,
                     color = uncheckedTrackColor,
-                    topLeft = Offset(0f, trackTop),
-                    size = Size(trackW, trackH),
-                    cornerRadius = trackCorner,
                 )
 
                 // 翠绿激活内芯胶囊：中段呈约 14dp 高内舌供凸透镜放大，抵达终点铺满 64x28dp 折射出饱满绿环
@@ -1135,11 +1141,17 @@ fun LiquidGlassSwitch(
                     val greenLeft = curMetrics.greenLeftDp.dp.toPx()
                     val greenTop = curMetrics.greenTopDp.dp.toPx()
                     val greenRadius = greenH * 0.5f
-                    drawRoundRect(
+                    buildIosContinuousRoundedRectPath(
+                        outPath = switchShapePath,
+                        left = greenLeft,
+                        top = greenTop,
+                        right = greenLeft + greenW,
+                        bottom = greenTop + greenH,
+                        topLeftRadius = greenRadius,
+                    )
+                    drawPath(
+                        path = switchShapePath,
                         color = checkedTrackColor.copy(alpha = curMetrics.greenAlpha),
-                        topLeft = Offset(greenLeft, greenTop),
-                        size = Size(greenW, greenH),
-                        cornerRadius = CornerRadius(greenRadius, greenRadius),
                     )
                 }
 
@@ -1154,11 +1166,17 @@ fun LiquidGlassSwitch(
                     } else {
                         Color(0xFF1E293B).copy(alpha = 0.38f)
                     }
-                    drawRoundRect(
+                    buildIosContinuousRoundedRectPath(
+                        outPath = switchShapePath,
+                        left = halfRim,
+                        top = trackTop + halfRim,
+                        right = trackW - halfRim,
+                        bottom = trackTop + trackH - halfRim,
+                        topLeftRadius = (trackRadius - halfRim).coerceAtLeast(0f),
+                    )
+                    drawPath(
+                        path = switchShapePath,
                         color = rimColor,
-                        topLeft = Offset(halfRim, trackTop + halfRim),
-                        size = Size(trackW - rimPx, trackH - rimPx),
-                        cornerRadius = CornerRadius(trackRadius - halfRim, trackRadius - halfRim),
                         style = Stroke(width = rimPx),
                     )
                 }
@@ -1170,32 +1188,51 @@ fun LiquidGlassSwitch(
                     val thumbLeft = curMetrics.thumbLeftDp.dp.toPx()
                     val thumbTop = curMetrics.thumbTopDp.dp.toPx()
                     val thumbRadius = thumbH * 0.5f
-                    val thumbCorner = CornerRadius(thumbRadius, thumbRadius)
 
-                    drawRoundRect(
+                    val shadowOffsetY = 1.2.dp.toPx()
+                    buildIosContinuousRoundedRectPath(
+                        outPath = switchShapePath,
+                        left = thumbLeft,
+                        top = thumbTop + shadowOffsetY,
+                        right = thumbLeft + thumbW,
+                        bottom = thumbTop + shadowOffsetY + thumbH,
+                        topLeftRadius = thumbRadius,
+                    )
+                    drawPath(
+                        path = switchShapePath,
                         color = Color.Black.copy(alpha = if (isNight) 0.28f else 0.14f),
-                        topLeft = Offset(thumbLeft, thumbTop + 1.2.dp.toPx()),
-                        size = Size(thumbW, thumbH),
-                        cornerRadius = thumbCorner,
                     )
                     val whiteAlpha = if (isGlassOff || a11y.reduceTransparency) {
                         1f
                     } else {
                         curMetrics.whiteFillAlpha.coerceAtLeast(0.08f)
                     }
-                    drawRoundRect(
+                    buildIosContinuousRoundedRectPath(
+                        outPath = switchShapePath,
+                        left = thumbLeft,
+                        top = thumbTop,
+                        right = thumbLeft + thumbW,
+                        bottom = thumbTop + thumbH,
+                        topLeftRadius = thumbRadius,
+                    )
+                    drawPath(
+                        path = switchShapePath,
                         color = Color.White.copy(alpha = whiteAlpha),
-                        topLeft = Offset(thumbLeft, thumbTop),
-                        size = Size(thumbW, thumbH),
-                        cornerRadius = thumbCorner,
                     )
                     if (curLift > 0.05f && !isGlassOff && !a11y.reduceTransparency) {
                         val rimTint = lerp(Color.White, checkedTrackColor, curMetrics.greenAlpha * 0.45f)
-                        drawRoundRect(
+                        val inset = 0.6.dp.toPx()
+                        buildIosContinuousRoundedRectPath(
+                            outPath = switchShapePath,
+                            left = thumbLeft + inset,
+                            top = thumbTop + inset,
+                            right = thumbLeft + thumbW - inset,
+                            bottom = thumbTop + thumbH - inset,
+                            topLeftRadius = (thumbRadius - inset).coerceAtLeast(0f),
+                        )
+                        drawPath(
+                            path = switchShapePath,
                             color = rimTint.copy(alpha = 0.90f),
-                            topLeft = Offset(thumbLeft + 0.6.dp.toPx(), thumbTop + 0.6.dp.toPx()),
-                            size = Size(thumbW - 1.2.dp.toPx(), thumbH - 1.2.dp.toPx()),
-                            cornerRadius = thumbCorner,
                             style = Stroke(width = 1.2.dp.toPx()),
                         )
                     }
@@ -1561,7 +1598,8 @@ fun LiquidGlassSlider(
             .then(pointerModifier),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(
+            val sliderShapePath = remember { Path() }
+            Canvas(
             modifier = Modifier
                 .layout { measurable, constraints ->
                     val padX = backdropPadXDp.roundToPx()
@@ -1607,7 +1645,6 @@ fun LiquidGlassSlider(
                 val effectiveTrackH = trackHeight.toPx()
                 val trackTop = (h - effectiveTrackH) * 0.5f
                 val trackRadius = effectiveTrackH * 0.5f
-                val corner = CornerRadius(trackRadius, trackRadius)
 
                 // 1. 轨道底槽
                 val trackColor = when {
@@ -1616,32 +1653,51 @@ fun LiquidGlassSlider(
                     isNight -> Color(0xFF323846)
                     else -> Color(0xFFE3E6EC)
                 }
-                drawRoundRect(
+                buildIosContinuousRoundedRectPath(
+                    outPath = sliderShapePath,
+                    left = trackLeft,
+                    top = trackTop,
+                    right = trackLeft + trackW,
+                    bottom = trackTop + effectiveTrackH,
+                    topLeftRadius = trackRadius,
+                )
+                drawPath(
+                    path = sliderShapePath,
                     color = trackColor,
-                    topLeft = Offset(trackLeft, trackTop),
-                    size = Size(trackW, effectiveTrackH),
-                    cornerRadius = corner,
                 )
 
                 // 2. 缓冲段
                 if (bufferedFraction != null && bufferedFraction > 0.001f) {
                     val bufW = (trackW * bufferedFraction.coerceIn(0f, 1f)).coerceAtLeast(effectiveTrackH)
-                    drawRoundRect(
+                    buildIosContinuousRoundedRectPath(
+                        outPath = sliderShapePath,
+                        left = trackLeft,
+                        top = trackTop,
+                        right = trackLeft + bufW,
+                        bottom = trackTop + effectiveTrackH,
+                        topLeftRadius = trackRadius,
+                    )
+                    drawPath(
+                        path = sliderShapePath,
                         color = bufferedColor,
-                        topLeft = Offset(trackLeft, trackTop),
-                        size = Size(bufW, effectiveTrackH),
-                        cornerRadius = corner,
                     )
                 }
 
                 // 3. 已填充进度段（圆润端头精准停在进度值处，透过透明凸透镜清晰读数并在左沿折出彩色弯月弧）
                 val activeW = (trackW * curFraction).coerceIn(0f, trackW)
                 if (activeW > 0.5f) {
-                    drawRoundRect(
+                    val drawActiveW = activeW.coerceAtLeast(effectiveTrackH * 0.5f)
+                    buildIosContinuousRoundedRectPath(
+                        outPath = sliderShapePath,
+                        left = trackLeft,
+                        top = trackTop,
+                        right = trackLeft + drawActiveW,
+                        bottom = trackTop + effectiveTrackH,
+                        topLeftRadius = trackRadius,
+                    )
+                    drawPath(
+                        path = sliderShapePath,
                         color = fillColor,
-                        topLeft = Offset(trackLeft, trackTop),
-                        size = Size(activeW.coerceAtLeast(effectiveTrackH * 0.5f), effectiveTrackH),
-                        cornerRadius = corner,
                     )
                 }
 
@@ -1670,34 +1726,48 @@ fun LiquidGlassSlider(
                     val thumbLeft = thumbCenterX - curW * 0.5f
                     val thumbTop = h * 0.5f - curH * 0.5f
                     val thumbRadius = curH * 0.5f
-                    val thumbCorner = CornerRadius(thumbRadius, thumbRadius)
 
                     // 柔和扩散投影（API 28+ 真实高斯模糊投影，避免生硬纯黑偏移块）
                     val shadowOffsetY = lerpFloatVal(1.6f, 3.6f, curLift.coerceIn(0f, 1f)).dp.toPx()
                     if (restShadowPaint != null) {
+                        buildIosContinuousRoundedRectPath(
+                            outPath = sliderShapePath,
+                            left = thumbLeft,
+                            top = thumbTop + shadowOffsetY,
+                            right = thumbLeft + curW,
+                            bottom = thumbTop + curH + shadowOffsetY,
+                            topLeftRadius = thumbRadius,
+                        )
                         drawIntoCanvas { canvas ->
-                            canvas.nativeCanvas.drawRoundRect(
-                                thumbLeft,
-                                thumbTop + shadowOffsetY,
-                                thumbLeft + curW,
-                                thumbTop + curH + shadowOffsetY,
-                                thumbRadius,
-                                thumbRadius,
+                            canvas.nativeCanvas.drawPath(
+                                sliderShapePath.asAndroidPath(),
                                 restShadowPaint,
                             )
                         }
                     } else {
-                        drawRoundRect(
-                            color = Color.Black.copy(alpha = if (isNight) 0.18f else 0.09f),
-                            topLeft = Offset(thumbLeft - 1.dp.toPx(), thumbTop + shadowOffsetY),
-                            size = Size(curW + 2.dp.toPx(), curH + 1.dp.toPx()),
-                            cornerRadius = thumbCorner,
+                        buildIosContinuousRoundedRectPath(
+                            outPath = sliderShapePath,
+                            left = thumbLeft - 1.dp.toPx(),
+                            top = thumbTop + shadowOffsetY,
+                            right = thumbLeft + curW + 1.dp.toPx(),
+                            bottom = thumbTop + shadowOffsetY + curH + 1.dp.toPx(),
+                            topLeftRadius = thumbRadius,
                         )
-                        drawRoundRect(
+                        drawPath(
+                            path = sliderShapePath,
+                            color = Color.Black.copy(alpha = if (isNight) 0.18f else 0.09f),
+                        )
+                        buildIosContinuousRoundedRectPath(
+                            outPath = sliderShapePath,
+                            left = thumbLeft,
+                            top = thumbTop + shadowOffsetY * 0.65f,
+                            right = thumbLeft + curW,
+                            bottom = thumbTop + shadowOffsetY * 0.65f + curH,
+                            topLeftRadius = thumbRadius,
+                        )
+                        drawPath(
+                            path = sliderShapePath,
                             color = Color.Black.copy(alpha = if (isNight) 0.22f else 0.11f),
-                            topLeft = Offset(thumbLeft, thumbTop + shadowOffsetY * 0.65f),
-                            size = Size(curW, curH),
-                            cornerRadius = thumbCorner,
                         )
                     }
 
@@ -1707,18 +1777,27 @@ fun LiquidGlassSlider(
                     } else {
                         curSliderMetrics.whiteFillAlpha
                     }
+                    if (whiteAlpha > 0.005f || (opticLift > 0.04f && !isGlassOff && !a11y.reduceTransparency)) {
+                        buildIosContinuousRoundedRectPath(
+                            outPath = sliderShapePath,
+                            left = thumbLeft,
+                            top = thumbTop,
+                            right = thumbLeft + curW,
+                            bottom = thumbTop + curH,
+                            topLeftRadius = thumbRadius,
+                        )
+                    }
                     if (whiteAlpha > 0.005f) {
-                        drawRoundRect(
+                        drawPath(
+                            path = sliderShapePath,
                             color = Color.White.copy(alpha = whiteAlpha),
-                            topLeft = Offset(thumbLeft, thumbTop),
-                            size = Size(curW, curH),
-                            cornerRadius = thumbCorner,
                         )
                     }
 
                     // 轻量降级模式浮起态：绘制 3D 穹顶玻璃深度、底部焦散反光与锐利镜面高光环
                     if (opticLift > 0.04f && !isGlassOff && !a11y.reduceTransparency) {
-                        drawRoundRect(
+                        drawPath(
+                            path = sliderShapePath,
                             brush = Brush.verticalGradient(
                                 0.0f to (if (isNight) Color.White else Color.Black).copy(alpha = 0.06f * opticLift),
                                 0.35f to Color.Transparent,
@@ -1727,25 +1806,25 @@ fun LiquidGlassSlider(
                                 startY = thumbTop,
                                 endY = thumbTop + curH,
                             ),
-                            topLeft = Offset(thumbLeft, thumbTop),
-                            size = Size(curW, curH),
-                            cornerRadius = thumbCorner,
                         )
                         val strokePx = 1.15.dp.toPx()
                         val halfStroke = strokePx * 0.5f
-                        drawRoundRect(
+                        buildIosContinuousRoundedRectPath(
+                            outPath = sliderShapePath,
+                            left = thumbLeft + halfStroke,
+                            top = thumbTop + halfStroke,
+                            right = thumbLeft + curW - halfStroke,
+                            bottom = thumbTop + curH - halfStroke,
+                            topLeftRadius = (thumbRadius - halfStroke).coerceAtLeast(1f),
+                        )
+                        drawPath(
+                            path = sliderShapePath,
                             brush = Brush.linearGradient(
                                 0f to Color.White.copy(alpha = 0.92f * opticLift),
                                 0.45f to Color.White.copy(alpha = 0.42f * opticLift),
                                 1f to Color.White.copy(alpha = 0.85f * opticLift),
                                 start = Offset(thumbLeft, thumbTop),
                                 end = Offset(thumbLeft + curW, thumbTop + curH),
-                            ),
-                            topLeft = Offset(thumbLeft + halfStroke, thumbTop + halfStroke),
-                            size = Size(curW - strokePx, curH - strokePx),
-                            cornerRadius = CornerRadius(
-                                (thumbRadius - halfStroke).coerceAtLeast(1f),
-                                (thumbRadius - halfStroke).coerceAtLeast(1f),
                             ),
                             style = Stroke(width = strokePx),
                         )
@@ -1900,12 +1979,13 @@ fun LiquidGlassCheckbox(
     val isNight = LocalIsNight.current
     val isGlassOff = LocalGlassRenderTier.current == GlassRenderTier.Off
 
+    val a11y = LocalLiquidAccessibility.current
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
 
     val checkProgress by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
+        animationSpec = if (a11y.reduceMotion) tween(0) else LiquidMotionSpecs.ButtonBounceSpring,
         label = "liquid_checkbox_progress",
     )
 
@@ -1960,10 +2040,11 @@ fun LiquidGlassRadioIndicator(
     val colors = LiquidPlayerTheme.colors
     val isNight = forceDarkGlass || LocalIsNight.current
     val isGlassOff = LocalGlassRenderTier.current == GlassRenderTier.Off && !forceDarkGlass
+    val a11y = LocalLiquidAccessibility.current
 
     val selectProgress by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.74f, stiffness = 560f),
+        animationSpec = if (a11y.reduceMotion) tween(0) else LiquidMotionSpecs.ButtonBounceSpring,
         label = "liquid_radio_progress",
     )
     val checkPath = remember { Path() }
@@ -2187,10 +2268,17 @@ fun LiquidGlassProgressBar(
 
                 val isRtl = layoutDirection == LayoutDirection.Rtl
                 val radius = h * 0.5f
-                val cornerRadius = CornerRadius(radius, radius)
                 val trackClipPath = Path().apply {
-                    addRoundRect(RoundRect(rect = Rect(0f, 0f, w, h), cornerRadius = cornerRadius))
+                    buildIosContinuousRoundedRectPath(
+                        outPath = this,
+                        left = 0f,
+                        top = 0f,
+                        right = w,
+                        bottom = h,
+                        topLeftRadius = radius,
+                    )
                 }
+                val fillPath = Path()
                 val trackColor = if (isNight) {
                     Color.White.copy(alpha = 0.14f)
                 } else {
@@ -2198,28 +2286,40 @@ fun LiquidGlassProgressBar(
                 }
 
                 onDrawBehind {
-                    drawRoundRect(color = trackColor, cornerRadius = cornerRadius)
+                    drawPath(path = trackClipPath, color = trackColor)
                     clipPath(trackClipPath) {
                         if (indeterminatePhaseState != null) {
                             val phase = indeterminatePhaseState.value
                             val segW = (w * 0.34f).coerceAtLeast(h)
                             val left = if (isRtl) w - (w + segW) * phase else -segW + (w + segW) * phase
-                            drawRoundRect(
+                            buildIosContinuousRoundedRectPath(
+                                outPath = fillPath,
+                                left = left,
+                                top = 0f,
+                                right = left + segW,
+                                bottom = h,
+                                topLeftRadius = radius,
+                            )
+                            drawPath(
+                                path = fillPath,
                                 color = resolvedFillColor,
-                                topLeft = Offset(left, 0f),
-                                size = Size(segW, h),
-                                cornerRadius = cornerRadius,
                             )
                         } else {
                             val fraction = determinateFractionState?.value ?: 0f
                             if (fraction > 0.001f) {
                                 val fillW = (w * fraction).coerceIn(min(h, w), w)
                                 val left = if (isRtl) (w - fillW) else 0f
-                                drawRoundRect(
+                                buildIosContinuousRoundedRectPath(
+                                    outPath = fillPath,
+                                    left = left,
+                                    top = 0f,
+                                    right = left + fillW,
+                                    bottom = h,
+                                    topLeftRadius = radius,
+                                )
+                                drawPath(
+                                    path = fillPath,
                                     color = resolvedFillColor,
-                                    topLeft = Offset(left, 0f),
-                                    size = Size(fillW, h),
-                                    cornerRadius = cornerRadius,
                                 )
                             }
                         }
@@ -2242,21 +2342,30 @@ fun LiquidGlassCircleActionButton(
 ) {
     val colors = LiquidPlayerTheme.colors
     val isNight = LocalIsNight.current
+    val a11y = LocalLiquidAccessibility.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
 
-    val bgColor = when {
-        pressed && enabled -> if (isNight) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.08f)
-        else -> Color.Transparent
-    }
+    val pressBgAlpha by animateFloatAsState(
+        targetValue = if (pressed && enabled) 1f else 0f,
+        animationSpec = if (a11y.reduceMotion) tween(0) else LiquidMotionSpecs.ButtonSmoothFadeSpec,
+        label = "liquid_circle_action_press",
+    )
+    val enabledAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.42f,
+        animationSpec = if (a11y.reduceMotion) tween(0) else LiquidMotionSpecs.ButtonSmoothFadeSpec,
+        label = "liquid_circle_action_enabled",
+    )
+    val maxBgAlpha = if (isNight) 0.14f else 0.08f
+    val bgBaseColor = if (isNight) Color.White else Color(0xFF0F172A)
 
     Box(
         modifier = modifier
             .size(size)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
+            .graphicsLayer { alpha = enabledAlpha }
             .liquidTouchFeedback(enabled = enabled, expandScale = 1.06f, interactionSource = interactionSource)
             .clip(ContinuousCapsuleShape)
-            .background(bgColor)
+            .background(bgBaseColor.copy(alpha = maxBgAlpha * pressBgAlpha))
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .clickable(
                 enabled = enabled,

@@ -1,7 +1,7 @@
 package com.github.wangbo96.liquidplayer.design.components
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,11 +21,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -36,10 +36,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.wangbo96.liquidplayer.design.glass.ContinuousRoundedCornerShape
+import com.github.wangbo96.liquidplayer.design.glass.buildIosContinuousRoundedRectPath
 import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpec
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.LiquidMotionSpecs
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
 import com.github.wangbo96.liquidplayer.design.glass.liquidTouchFeedback
 import com.github.wangbo96.liquidplayer.design.glass.scaleAlpha
@@ -131,9 +133,13 @@ fun LiquidGlassCard(
         alpha = if (LocalIsNight.current || forceDarkGlass) 0.90f else 0.85f,
     )
 
+    val pressFeedbackModifier = if (onClick != null) {
+        Modifier.liquidTouchFeedback(enabled = enabled, expandScale = 1.02f, interactionSource = interactionSource)
+    } else {
+        Modifier
+    }
     val clickModifier = if (onClick != null) {
         Modifier
-            .liquidTouchFeedback(enabled = enabled, expandScale = 1.02f, interactionSource = interactionSource)
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .clickable(
                 enabled = enabled,
@@ -148,6 +154,7 @@ fun LiquidGlassCard(
 
     Box(
         modifier = modifier
+            .then(pressFeedbackModifier)
             .liquidGlass(
                 shape = shape,
                 backdrop = backdrop,
@@ -155,7 +162,6 @@ fun LiquidGlassCard(
                 forceDarkGlass = forceDarkGlass,
                 variant = if (forceDarkGlass) LiquidGlassVariant.Clear else LiquidGlassVariant.RegularThin,
             )
-            .clip(shape)
             .cardFocusRing(
                 focused = showFocusRing,
                 shape = shape,
@@ -191,9 +197,13 @@ fun LiquidJewelCard(
     val focused by interactionSource.collectIsFocusedAsState()
     val showFocusRing = onClick != null && enabled && focused
 
+    val pressFeedbackModifier = if (onClick != null) {
+        Modifier.liquidTouchFeedback(enabled = enabled, expandScale = 1.02f, interactionSource = interactionSource)
+    } else {
+        Modifier
+    }
     val clickModifier = if (onClick != null) {
         Modifier
-            .liquidTouchFeedback(enabled = enabled, expandScale = 1.02f, interactionSource = interactionSource)
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .clickable(
                 enabled = enabled,
@@ -214,13 +224,13 @@ fun LiquidJewelCard(
 
         Box(
             modifier = modifier
+                .then(pressFeedbackModifier)
                 .liquidGlass(
                     shape = shape,
                     backdrop = backdrop,
                     palette = highlightPalette,
                     variant = LiquidGlassVariant.RegularThin,
                 )
-                .clip(shape)
                 .cardFocusRing(
                     focused = showFocusRing,
                     shape = shape,
@@ -237,6 +247,7 @@ fun LiquidJewelCard(
 
     Box(
         modifier = modifier
+            .then(pressFeedbackModifier)
             .clip(shape)
             .drawWithCache {
                 val w = size.width.coerceAtLeast(1f)
@@ -280,17 +291,29 @@ fun LiquidJewelCard(
                     startY = domeTop,
                     endY = domeTop + domeHeight,
                 )
+                val domePath = if (isGlassStyle && w > domeInsetX * 2f && domeHeight > 1f) {
+                    Path().also { path ->
+                        buildIosContinuousRoundedRectPath(
+                            outPath = path,
+                            left = domeInsetX,
+                            top = domeTop,
+                            right = w - domeInsetX,
+                            bottom = domeTop + domeHeight,
+                            topLeftRadius = 18.dp.toPx(),
+                        )
+                    }
+                } else {
+                    null
+                }
 
                 onDrawWithContent {
                     drawRect(brush = bodyBrush)
                     if (isGlassStyle) {
                         drawRect(brush = spotBrush)
-                        if (w > domeInsetX * 2f && domeHeight > 1f) {
-                            drawRoundRect(
+                        if (domePath != null) {
+                            drawPath(
+                                path = domePath,
                                 brush = domeBrush,
-                                topLeft = Offset(domeInsetX, domeTop),
-                                size = Size(w - domeInsetX * 2f, domeHeight),
-                                cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
                             )
                         }
                     }
@@ -341,7 +364,7 @@ fun LightweightGlassCard(
     val focusRingColor = LiquidGlassVariant.Tinted.IceBlue.copy(alpha = 0.88f)
     val scale by animateFloatAsState(
         targetValue = if (isInteractive && pressed && enabled && !a11y.reduceMotion) 0.985f else 1f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 580f),
+        animationSpec = if (a11y.reduceMotion) tween(0) else LiquidMotionSpecs.ButtonElasticSpring,
         label = "lightweight_card_scale",
     )
 

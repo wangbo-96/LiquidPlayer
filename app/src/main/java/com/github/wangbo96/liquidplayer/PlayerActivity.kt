@@ -1,6 +1,7 @@
 package com.github.wangbo96.liquidplayer
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.ContentValues
@@ -21,6 +22,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.provider.MediaStore
 import android.util.Rational
 import android.view.PixelCopy
@@ -82,7 +84,9 @@ import com.github.wangbo96.liquidplayer.design.model.AspectRatioMode
 import com.github.wangbo96.liquidplayer.design.model.DecoderMode
 import com.github.wangbo96.liquidplayer.design.model.MediaTrackUi
 import com.github.wangbo96.liquidplayer.design.model.OrientationLockMode
+import com.github.wangbo96.liquidplayer.design.model.PlayerGestureHintUi
 import com.github.wangbo96.liquidplayer.design.model.PlayerHudUiState
+import com.github.wangbo96.liquidplayer.design.model.PlayerStatusHintIcon
 import com.github.wangbo96.liquidplayer.design.model.SleepTimerMode
 import com.github.wangbo96.liquidplayer.design.model.formatDurationMs
 import com.github.wangbo96.liquidplayer.design.screen.DlnaCastCallbacks
@@ -105,9 +109,12 @@ import com.github.wangbo96.liquidplayer.player.SubtitleSourceMode
 import com.github.wangbo96.liquidplayer.player.SystemBrightnessVolumeHelper
 import com.github.wangbo96.liquidplayer.player.VideoPlaybackService
 import com.github.wangbo96.liquidplayer.player.VideoPlayerSurface
+import com.github.wangbo96.liquidplayer.player.isHomeOrRecentsSystemDialogReason
 import com.github.wangbo96.liquidplayer.player.resolvePlayerStopAction
 import com.github.wangbo96.liquidplayer.player.shouldEnableAutoPip
+import com.github.wangbo96.liquidplayer.player.shouldExitVaultOnBackgroundStop
 import com.github.wangbo96.liquidplayer.player.shouldPauseImmediatelyOnPause
+import com.github.wangbo96.liquidplayer.player.shouldPauseImmediatelyOnUserLeave
 import com.github.wangbo96.liquidplayer.player.shouldPrepareBackgroundAudioOnLeave
 import com.github.wangbo96.liquidplayer.player.shouldUseTextureViewSurface
 import com.github.wangbo96.liquidplayer.ui.PlayerLaunchContract
@@ -125,6 +132,7 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
@@ -177,6 +185,9 @@ class PlayerActivity : FragmentActivity() {
     private var pendingAutoBackgroundAudio: Boolean = false
     private var pendingManualBackgroundAudioAfterPermission: Boolean = false
     private var hasEnteredPipSinceLastResume: Boolean = false
+    private var isTopResumedState: Boolean = false
+    private var pausedByEarlyLeaveSignal: Boolean = false
+    private var isSystemDialogReceiverRegistered: Boolean = false
     private var latestBackgroundBehavior: BackgroundLeaveBehavior = BackgroundLeaveBehavior.AUTO_PIP
     private var latestAutoPipAllowed: Boolean = false
     private var latestFolderPathsById: Map<String, String> = emptyMap()
@@ -230,6 +241,32 @@ class PlayerActivity : FragmentActivity() {
         }
     }
 
+    // 监听系统返回桌面/全面屏上滑手势广播（如 HyperOS 的 reason=fs_gesture 与通用 homekey），
+    // 在部分 ROM 推迟到退场动画结束后才回调 onPause/onUserLeaveHint 时第一时间切断声音。
+    private val systemDialogCloseReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_CLOSE_SYSTEM_DIALOGS_COMPAT) return
+            val reason = intent.getStringExtra(EXTRA_SYSTEM_DIALOG_REASON)
+            if (!isHomeOrRecentsSystemDialogReason(reason)) return
+            val controller = container.playerSessionStore.getControllerOrNull()
+            if (shouldPauseImmediatelyOnUserLeave(
+                    behavior = latestBackgroundBehavior,
+                    isPrivateVideo = isCurrentSessionPrivate(controller),
+                    isFinishing = isFinishing,
+                    isChangingConfigurations = isChangingConfigurations,
+                    isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
+                    isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+                    isInPipMode = isInPipModeState.value,
+                    isEnteringManualPip = isEnteringManualPip,
+                    canAutoPip = latestAutoPipAllowed,
+                    isPipCapable = isPipAllowedBySystem(),
+                )
+            ) {
+                pausePlaybackForEarlyLeaveSignal()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -271,6 +308,7 @@ class PlayerActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         isSwitchingToBackgroundAudio = false
+        pausedByEarlyLeaveSignal = false
         val nextRequest = resolveOrFallbackLaunchRequest(intent) ?: return
         applyPrivatePrivacyGuard(nextRequest)
         launchRequestFlow.value = nextRequest
@@ -278,12 +316,14 @@ class PlayerActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        registerSystemDialogCloseReceiverIfNeeded()
         // 切回前台时立即恢复视频 Surface 绑定并摘除后台通知，避免从桌面/最近任务/锁屏返回后黑屏
         restoreForegroundVideoIfNeeded()
     }
 
     override fun onResume() {
         super.onResume()
+        isTopResumedState = true
         isSwitchingToBackgroundAudio = false
         isEnteringManualPip = false
         hasEnteredPipSinceLastResume = false
@@ -294,24 +334,85 @@ class PlayerActivity : FragmentActivity() {
             isLaunchingSystemPickerState.value = false
         }
         restoreForegroundVideoIfNeeded()
+        resumeIfPausedByCancelledLeave()
         hideSystemBars()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        isTopResumedState = isTopResumedActivity
+        if (isTopResumedActivity) {
+            resumeIfPausedByCancelledLeave()
+            return
+        }
+        // Android 10+ 全面屏手势返回桌面时，Launcher 会立刻接管 TopResumed，
+        // 而部分系统（如 HyperOS / Shell Transitions）会等到整个退场动画结束后才回调 onPause/onUserLeaveHint；
+        // 在失去 TopResumed 时第一时间停声，若用户中途取消手势滑回播放页则自动恢复播放。
+        val controller = container.playerSessionStore.getControllerOrNull()
+        if (shouldPauseImmediatelyOnPause(
+                isFinishing = isFinishing,
+                isChangingConfigurations = isChangingConfigurations,
+                isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
+                behavior = latestBackgroundBehavior,
+                isPrivateVideo = isCurrentSessionPrivate(controller),
+                isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+                isInPipMode = isInPipModeState.value,
+                isEnteringManualPip = isEnteringManualPip,
+                isInMultiWindowMode = isInMultiWindowMode,
+                isScreenInteractive = isScreenInteractive(),
+                canAutoPip = latestAutoPipAllowed,
+                isPipCapable = isPipAllowedBySystem(),
+            )
+        ) {
+            pausePlaybackForEarlyLeaveSignal()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            resumeIfPausedByCancelledLeave()
+        }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         val controller = container.playerSessionStore.getControllerOrNull()
+        val isPrivate = isCurrentSessionPrivate(controller)
         val isPlaybackActive = controller?.isPlaybackActiveForBackground() == true
+        var pipAutoEnterFailed = false
 
         // Android 8-11 依赖 onUserLeaveHint 触发自动画中画；Android 12+ 同时配置了 setAutoEnterEnabled
         if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
             if (latestAutoPipAllowed &&
+                !isPrivate &&
                 !isSwitchingToBackgroundAudio &&
                 !isLaunchingSystemPickerState.value &&
                 !isInPipModeState.value
             ) {
-                enterPipModeInternal()
-                return
+                if (enterPipModeInternal()) {
+                    return
+                }
+                pipAutoEnterFailed = true
             }
+        }
+
+        // 返回桌面/切应用时若最终不会进入画中画或后台伴音，立即切断声音避免拖到后台动画结束（onStop）后才停声
+        if (shouldPauseImmediatelyOnUserLeave(
+                behavior = latestBackgroundBehavior,
+                isPrivateVideo = isPrivate,
+                isFinishing = isFinishing,
+                isChangingConfigurations = isChangingConfigurations,
+                isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
+                isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+                isInPipMode = isInPipModeState.value,
+                isEnteringManualPip = isEnteringManualPip,
+                canAutoPip = latestAutoPipAllowed && !pipAutoEnterFailed,
+                isPipCapable = isPipAllowedBySystem() && !pipAutoEnterFailed,
+            )
+        ) {
+            pausePlaybackForEarlyLeaveSignal()
+            return
         }
 
         // 在播放页仍处前台时预热媒体服务，确保 Android 12+ 切出后台伴音时前台服务稳定拉起
@@ -321,7 +422,7 @@ class PlayerActivity : FragmentActivity() {
                 isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
                 isFinishing = isFinishing,
                 isInPipMode = isInPipModeState.value,
-                isPrivateVideo = isCurrentSessionPrivate(controller),
+                isPrivateVideo = isPrivate,
                 isPlaybackActive = isPlaybackActive,
             )
         ) {
@@ -337,6 +438,7 @@ class PlayerActivity : FragmentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState.value = isInPictureInPictureMode
+        pausedByEarlyLeaveSignal = false
         if (isInPictureInPictureMode) {
             val manualEntry = isEnteringManualPip
             isEnteringManualPip = false
@@ -360,10 +462,21 @@ class PlayerActivity : FragmentActivity() {
     override fun onPause() {
         super.onPause()
         val controller = container.playerSessionStore.getControllerOrNull()
+        val isPrivate = isCurrentSessionPrivate(controller)
+        val screenInteractive = isScreenInteractive()
         if (shouldPauseImmediatelyOnPause(
                 isFinishing = isFinishing,
                 isChangingConfigurations = isChangingConfigurations,
                 isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
+                behavior = latestBackgroundBehavior,
+                isPrivateVideo = isPrivate,
+                isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+                isInPipMode = isInPipModeState.value,
+                isEnteringManualPip = isEnteringManualPip,
+                isInMultiWindowMode = isInMultiWindowMode,
+                isScreenInteractive = screenInteractive,
+                canAutoPip = latestAutoPipAllowed,
+                isPipCapable = isPipAllowedBySystem(),
             )
         ) {
             pausePlaybackImmediatelyForExit()
@@ -373,14 +486,14 @@ class PlayerActivity : FragmentActivity() {
         persistProgressSyncAsync(incrementPlayCount = false)
 
         // 直接按电源键锁屏不触发 onUserLeaveHint，在尚处前台的 onPause 中预热后台伴音服务
-        if (!isScreenInteractive() &&
+        if (!screenInteractive &&
             shouldPrepareBackgroundAudioOnLeave(
                 behavior = latestBackgroundBehavior,
                 isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
                 isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
                 isFinishing = isFinishing,
                 isInPipMode = isInPipModeState.value,
-                isPrivateVideo = isCurrentSessionPrivate(controller),
+                isPrivateVideo = isPrivate,
                 isPlaybackActive = controller?.isPlaybackActiveForBackground() == true,
             )
         ) {
@@ -392,8 +505,31 @@ class PlayerActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        pausedByEarlyLeaveSignal = false
+        unregisterSystemDialogCloseReceiverIfNeeded()
+        val controller = container.playerSessionStore.getControllerOrNull()
+        val isPrivate = isCurrentSessionPrivate(controller)
+        if (shouldExitVaultOnBackgroundStop(
+                isPrivateVideo = isPrivate,
+                isChangingConfigurations = isChangingConfigurations,
+                isFinishing = isFinishing,
+                isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+            )
+        ) {
+            // 播放保险箱视频时返回桌面或切至后台：立即停播、落盘进度、关闭播放页，并通知主界面退出保险箱回到主界面
+            pendingAutoBackgroundAudio = false
+            controller?.pauseImmediatelyForExit()
+            persistProgressSyncAsync(incrementPlayCount = false)
+            container.playerSessionStore.clearPipSessionState()
+            if (controller?.state?.value?.isBackgroundAudioMode == true) {
+                container.playerSessionStore.exitBackgroundAudioMode(this)
+            }
+            container.requestExitVaultToMain()
+            finish()
+            return
+        }
         persistProgressSyncAsync(incrementPlayCount = false)
-        val controller = container.playerSessionStore.getControllerOrNull() ?: return
+        if (controller == null) return
         val stopAction = resolvePlayerStopAction(
             behavior = latestBackgroundBehavior,
             isChangingConfigurations = isChangingConfigurations,
@@ -403,7 +539,7 @@ class PlayerActivity : FragmentActivity() {
             isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
             hasEnteredPipSinceLastResume = hasEnteredPipSinceLastResume,
             isScreenInteractive = isScreenInteractive(),
-            isPrivateVideo = isCurrentSessionPrivate(controller),
+            isPrivateVideo = isPrivate,
             isPlaybackActive = controller.isPlaybackActiveForBackground(),
         )
         when (stopAction) {
@@ -434,6 +570,8 @@ class PlayerActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        pausedByEarlyLeaveSignal = false
+        unregisterSystemDialogCloseReceiverIfNeeded()
         if (!isChangingConfigurations) {
             container.playerSessionStore.clearPipSessionState()
         }
@@ -483,6 +621,14 @@ class PlayerActivity : FragmentActivity() {
 
         var controlsVisible by remember { mutableStateOf(true) }
         var interactionNonce by remember { mutableLongStateOf(0L) }
+        var transientStatusHint by remember { mutableStateOf<PlayerGestureHintUi?>(null) }
+        var transientStatusHintNonce by remember { mutableLongStateOf(0L) }
+        val showTransientStatusHint: (PlayerGestureHintUi) -> Unit = remember {
+            { hint ->
+                transientStatusHint = hint
+                transientStatusHintNonce++
+            }
+        }
         var aspectRatioMode by remember { mutableStateOf(prefs.savedAspectRatio.toUiAspectRatio()) }
         var orientationLock by remember { mutableStateOf(OrientationLockMode.Sensor) }
         var showSubtitleStyleSheet by remember { mutableStateOf(false) }
@@ -636,6 +782,27 @@ class PlayerActivity : FragmentActivity() {
             }
         }
 
+        // 顶部快捷操作状态提示（与手势提示共享 Clear 光学显影胶囊）停留 1.2 秒后自动消隐
+        LaunchedEffect(transientStatusHintNonce) {
+            if (transientStatusHint == null) return@LaunchedEffect
+            delay(1_200L)
+            transientStatusHint = null
+        }
+
+        // 用户发起真实手势、拖动进度条或长按倍速时立即让位，避免挡住实时手势反馈
+        LaunchedEffect(
+            gestureState.indicator,
+            playerState.isScrubbing,
+            playerState.isTemporarySpeedActive,
+        ) {
+            if (gestureState.indicator != GestureIndicator.None ||
+                playerState.isScrubbing ||
+                playerState.isTemporarySpeedActive
+            ) {
+                transientStatusHint = null
+            }
+        }
+
         // 同步系统画中画（PiP）参数与 Android 12+ 自动进画中画开关（与后台伴音严格互斥）
         LaunchedEffect(prefs.backgroundLeaveBehavior) {
             latestBackgroundBehavior = prefs.backgroundLeaveBehavior
@@ -645,6 +812,7 @@ class PlayerActivity : FragmentActivity() {
             isPlaybackActive = playerState.isPlaying,
             isSwitchingToBackgroundAudio = isSwitchingToBackgroundAudio,
             isLaunchingSystemPicker = isLaunchingSystemPickerState.value,
+            isPrivateVideo = isPrivateVideo,
         )
         LaunchedEffect(canAutoPip, playerState.videoWidth, playerState.videoHeight) {
             latestAutoPipAllowed = canAutoPip
@@ -793,6 +961,7 @@ class PlayerActivity : FragmentActivity() {
                 }
 
                 override fun onTogglePlayPause() {
+                    pausedByEarlyLeaveSignal = false
                     controller.togglePlayPause()
                     interactionNonce++
                 }
@@ -884,6 +1053,13 @@ class PlayerActivity : FragmentActivity() {
             }
         }
 
+        val activeGestureHint = gestureState.indicator.toPlayerGestureHintUi()
+        val effectiveGestureHint = if (activeGestureHint !is PlayerGestureHintUi.None) {
+            activeGestureHint
+        } else {
+            transientStatusHint ?: PlayerGestureHintUi.None
+        }
+
         val hudState = PlayerHudUiState(
             title = playerState.currentItem?.title.orEmpty(),
             isPlaying = playerState.isPlaying,
@@ -926,7 +1102,7 @@ class PlayerActivity : FragmentActivity() {
             dlnaDeviceName = dlnaSession.connectedDevice?.friendlyName,
             isPipSupported = isPipSupportedOnDevice(),
             seekStepSeconds = prefs.gestures.seekStepSeconds,
-            gestureHint = gestureState.indicator.toPlayerGestureHintUi(),
+            gestureHint = effectiveGestureHint,
             controlsVisible = controlsVisible,
         )
 
@@ -1029,6 +1205,7 @@ class PlayerActivity : FragmentActivity() {
                                 exitPlayerImmediately()
                             },
                             onTogglePlayPause = {
+                                pausedByEarlyLeaveSignal = false
                                 controller.togglePlayPause()
                                 interactionNonce++
                             },
@@ -1037,6 +1214,7 @@ class PlayerActivity : FragmentActivity() {
                                 interactionNonce++
                             },
                             onScrubStart = {
+                                transientStatusHint = null
                                 controller.beginScrubbing()
                                 interactionNonce++
                             },
@@ -1064,7 +1242,17 @@ class PlayerActivity : FragmentActivity() {
                             onToggleDecoder = {
                                 val nextMode = controller.toggleDecoderMode()
                                 val label = if (nextMode == DecoderMode.Software) "FFmpeg 软解" else "硬件解码"
-                                toastHostState.enqueue("已无缝切换至 $label")
+                                val icon = if (nextMode == DecoderMode.Software) {
+                                    PlayerStatusHintIcon.DecoderSoftware
+                                } else {
+                                    PlayerStatusHintIcon.DecoderHardware
+                                }
+                                showTransientStatusHint(
+                                    PlayerGestureHintUi.StatusNotice(
+                                        icon = icon,
+                                        text = "已无缝切换至 $label",
+                                    ),
+                                )
                                 interactionNonce++
                             },
                             onOpenDlnaCast = {
@@ -1081,10 +1269,17 @@ class PlayerActivity : FragmentActivity() {
                                 interactionNonce++
                             },
                             onEnterPip = {
-                                isEnteringManualPip = true
-                                if (!enterPipModeInternal()) {
-                                    isEnteringManualPip = false
-                                    toastHostState.enqueue("当前设备不支持系统画中画模式")
+                                if (isPrivateVideo) {
+                                    toastHostState.enqueue(
+                                        "私密保险箱视频受隐私保护，不支持画中画播放",
+                                        LiquidToastDuration.Long,
+                                    )
+                                } else {
+                                    isEnteringManualPip = true
+                                    if (!enterPipModeInternal()) {
+                                        isEnteringManualPip = false
+                                        toastHostState.enqueue("当前设备不支持系统画中画模式")
+                                    }
                                 }
                             },
                             onSwitchBackgroundAudio = {
@@ -1127,14 +1322,7 @@ class PlayerActivity : FragmentActivity() {
                             },
                             onUnlockLockedSpeed = {
                                 val restored = controller.unlockGestureLockedSpeed()
-                                val speedLabel = when {
-                                    abs(restored - restored.roundToInt()) < 0.01f -> "${restored.roundToInt()}x"
-                                    abs(restored * 10f - (restored * 10f).roundToInt()) < 0.01f -> {
-                                        String.format(Locale.US, "%.1fx", restored)
-                                    }
-                                    else -> String.format(Locale.US, "%.2fx", restored)
-                                }
-                                toastHostState.enqueue("已恢复 $speedLabel 倍速")
+                                showTransientStatusHint(PlayerGestureHintUi.SpeedUnlocked(restored))
                                 interactionNonce++
                             },
                             onChangeAspectRatio = { mode ->
@@ -1148,7 +1336,12 @@ class PlayerActivity : FragmentActivity() {
                             },
                             onToggleMirror = {
                                 val mirrored = gestureController.toggleMirror()
-                                toastHostState.enqueue(if (mirrored) "已开启画面水平镜像" else "已关闭画面镜像")
+                                showTransientStatusHint(
+                                    PlayerGestureHintUi.StatusNotice(
+                                        icon = PlayerStatusHintIcon.Mirror,
+                                        text = if (mirrored) "已开启画面水平镜像" else "已关闭画面镜像",
+                                    ),
+                                )
                                 interactionNonce++
                             },
                             onResetZoom = {
@@ -1166,18 +1359,29 @@ class PlayerActivity : FragmentActivity() {
                                     OrientationLockMode.Landscape -> "方向：锁定横屏"
                                     OrientationLockMode.Portrait -> "方向：锁定竖屏"
                                 }
-                                toastHostState.enqueue(label)
+                                showTransientStatusHint(
+                                    PlayerGestureHintUi.StatusNotice(
+                                        icon = PlayerStatusHintIcon.Orientation,
+                                        text = label,
+                                    ),
+                                )
                                 interactionNonce++
                             },
                             onSetAbPointA = {
                                 controller.setAbRepeatPointA()
-                                toastHostState.enqueue("已标记 A 点：${formatDurationMs(controller.state.value.positionMs)}")
+                                showTransientStatusHint(
+                                    PlayerGestureHintUi.AbPoint(
+                                        "已标记 A 点：${formatDurationMs(controller.state.value.positionMs)}",
+                                    ),
+                                )
                                 interactionNonce++
                             },
                             onSetAbPointB = {
                                 val ok = controller.setAbRepeatPointB()
                                 if (ok) {
-                                    toastHostState.enqueue("已开启 A-B 区间循环复读")
+                                    showTransientStatusHint(
+                                        PlayerGestureHintUi.AbPoint("已开启 A-B 区间循环复读"),
+                                    )
                                 } else {
                                     toastHostState.enqueue("B 点必须晚于 A 点至少 0.5 秒")
                                 }
@@ -1185,22 +1389,39 @@ class PlayerActivity : FragmentActivity() {
                             },
                             onClearAbRepeat = {
                                 controller.clearAbRepeat()
-                                toastHostState.enqueue("已清除 A-B 复读区间")
+                                showTransientStatusHint(
+                                    PlayerGestureHintUi.AbPoint("已清除 A-B 复读区间"),
+                                )
                                 interactionNonce++
                             },
                             onSelectSleepTimer = { mode, minutes ->
                                 when (mode) {
                                     SleepTimerMode.Off -> {
                                         container.playerSessionStore.cancelSleepTimer()
-                                        toastHostState.enqueue("已关闭睡眠定时器")
+                                        showTransientStatusHint(
+                                            PlayerGestureHintUi.StatusNotice(
+                                                icon = PlayerStatusHintIcon.SleepTimer,
+                                                text = "已关闭睡眠定时器",
+                                            ),
+                                        )
                                     }
                                     SleepTimerMode.Minutes -> {
                                         container.playerSessionStore.startSleepTimerMinutes(minutes)
-                                        toastHostState.enqueue("将在 $minutes 分钟后自动停止播放")
+                                        showTransientStatusHint(
+                                            PlayerGestureHintUi.StatusNotice(
+                                                icon = PlayerStatusHintIcon.SleepTimer,
+                                                text = "将在 $minutes 分钟后自动停止播放",
+                                            ),
+                                        )
                                     }
                                     SleepTimerMode.EndOfCurrentVideo -> {
                                         container.playerSessionStore.startSleepTimerEndOfCurrentVideo()
-                                        toastHostState.enqueue("将在播完当前视频后自动停止")
+                                        showTransientStatusHint(
+                                            PlayerGestureHintUi.StatusNotice(
+                                                icon = PlayerStatusHintIcon.SleepTimer,
+                                                text = "将在播完当前视频后自动停止",
+                                            ),
+                                        )
                                     }
                                 }
                                 interactionNonce++
@@ -1265,7 +1486,16 @@ class PlayerActivity : FragmentActivity() {
                             },
                             onToggleRepeatOne = {
                                 val repeatOne = controller.toggleRepeatOne()
-                                toastHostState.enqueue(if (repeatOne) "已开启单视频循环" else "已关闭单视频循环")
+                                showTransientStatusHint(
+                                    PlayerGestureHintUi.StatusNotice(
+                                        icon = if (repeatOne) {
+                                            PlayerStatusHintIcon.RepeatOne
+                                        } else {
+                                            PlayerStatusHintIcon.Repeat
+                                        },
+                                        text = if (repeatOne) "已开启单视频循环" else "已关闭单视频循环",
+                                    ),
+                                )
                                 interactionNonce++
                             },
                             onSubtitlePositionDragFinished = { fraction ->
@@ -1461,6 +1691,8 @@ class PlayerActivity : FragmentActivity() {
         isPrivateSessionState.value = isPrivate
         if (isPrivate) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            latestAutoPipAllowed = false
+            updateSystemPipParams(videoWidth = 16, videoHeight = 9, autoEnterEnabled = false)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
@@ -1501,7 +1733,9 @@ class PlayerActivity : FragmentActivity() {
     private fun persistProgressSyncAsync(incrementPlayCount: Boolean) {
         val controller = container.playerSessionStore.getControllerOrNull() ?: return
         lifecycleScope.launch {
-            persistCurrentProgress(controller, incrementPlayCount = incrementPlayCount)
+            withContext(NonCancellable) {
+                persistCurrentProgress(controller, incrementPlayCount = incrementPlayCount)
+            }
         }
     }
 
@@ -1596,6 +1830,31 @@ class PlayerActivity : FragmentActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
 
+    /**
+     * 检查设备支持且用户未在系统设置中禁用当前应用的画中画权限。
+     */
+    private fun isPipAllowedBySystem(): Boolean {
+        if (!isPipSupportedOnDevice()) return false
+        return runCatching {
+            val appOps = getSystemService(AppOpsManager::class.java) ?: return@runCatching true
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                    Process.myUid(),
+                    packageName,
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                    Process.myUid(),
+                    packageName,
+                )
+            }
+            mode != AppOpsManager.MODE_IGNORED && mode != AppOpsManager.MODE_ERRORED
+        }.getOrDefault(true)
+    }
+
     private fun buildPipParams(
         videoWidth: Int,
         videoHeight: Int,
@@ -1675,9 +1934,54 @@ class PlayerActivity : FragmentActivity() {
         )
     }
 
+    private fun registerSystemDialogCloseReceiverIfNeeded() {
+        if (isSystemDialogReceiverRegistered) return
+        val registered = runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                systemDialogCloseReceiver,
+                IntentFilter(ACTION_CLOSE_SYSTEM_DIALOGS_COMPAT),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            true
+        }.getOrDefault(false)
+        isSystemDialogReceiverRegistered = registered
+    }
+
+    private fun unregisterSystemDialogCloseReceiverIfNeeded() {
+        if (!isSystemDialogReceiverRegistered) return
+        isSystemDialogReceiverRegistered = false
+        runCatching { unregisterReceiver(systemDialogCloseReceiver) }
+    }
+
+    /**
+     * 响应返回桌面早期手势/焦点信号立即停声，并仅在原本处于播放中时记录可恢复标记，
+     * 以便用户中途取消上滑手势滑回播放页时自动续播。
+     */
+    private fun pausePlaybackForEarlyLeaveSignal() {
+        if (!::container.isInitialized) return
+        val controller = container.playerSessionStore.getControllerOrNull() ?: return
+        if (controller.isPlaybackActiveForBackground()) {
+            pausedByEarlyLeaveSignal = true
+        }
+        pausePlaybackImmediatelyForExit()
+    }
+
+    /**
+     * 若用户上滑返回桌面中途反悔滑回播放页（尚未进入 onStop），在窗口与顶层焦点恢复后自动续播。
+     */
+    private fun resumeIfPausedByCancelledLeave() {
+        if (!pausedByEarlyLeaveSignal) return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (!hasWindowFocus()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !isTopResumedState) return
+        pausedByEarlyLeaveSignal = false
+        container.playerSessionStore.getControllerOrNull()?.play()
+    }
+
     /**
      * 立即暂停底层播放声音并清理未生效的后台伴音预热态，
-     * 确保返回退出播放页时在退场动画开始前即切断音频输出。
+     * 确保返回退出、切往桌面或锁屏停播时在退场动画结束前即切断音频输出。
      */
     private fun pausePlaybackImmediatelyForExit() {
         if (!::container.isInitialized) return
@@ -1695,6 +1999,7 @@ class PlayerActivity : FragmentActivity() {
      */
     private fun exitPlayerImmediately() {
         if (isFinishing || isSwitchingToBackgroundAudio) return
+        pausedByEarlyLeaveSignal = false
         pausePlaybackImmediatelyForExit()
         latestAutoPipAllowed = false
         val state = container.playerSessionStore.getControllerOrNull()?.state?.value
@@ -1713,6 +2018,7 @@ class PlayerActivity : FragmentActivity() {
             return
         }
         val state = controller?.state?.value
+        pausedByEarlyLeaveSignal = false
         isSwitchingToBackgroundAudio = true
         latestAutoPipAllowed = false
         updateSystemPipParams(
@@ -1914,6 +2220,8 @@ class PlayerActivity : FragmentActivity() {
 
     companion object {
         private const val EXTERNAL_SUBTITLE_TRACK_ID = "external_subtitle_track"
+        private const val ACTION_CLOSE_SYSTEM_DIALOGS_COMPAT = "android.intent.action.CLOSE_SYSTEM_DIALOGS"
+        private const val EXTRA_SYSTEM_DIALOG_REASON = "reason"
     }
 }
 

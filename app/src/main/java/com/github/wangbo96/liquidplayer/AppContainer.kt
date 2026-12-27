@@ -45,6 +45,10 @@ class AppContainer(context: Context) {
         DlnaCastManager(appContext)
     }
 
+    private val vaultSessionNavPrefs by lazy {
+        appContext.getSharedPreferences(VAULT_SESSION_NAV_PREFS, Context.MODE_PRIVATE)
+    }
+
     /** 进程内共享的 Media3 播放引擎与后台伴音会话协调器。 */
     val playerSessionStore: LiquidPlayerSessionStore = LiquidPlayerSessionStore
 
@@ -57,8 +61,34 @@ class AppContainer(context: Context) {
     var isVaultSessionUnlocked: Boolean = false
         private set
 
+    /**
+     * 标记“播放保险箱视频时返回桌面或切后台，下次回到应用须立即退出保险箱并回到主界面”。
+     * 同步写入内存与非敏感轻量 SharedPreferences，覆盖同进程返回、“不保留活动”重建及后台进程回收冷启恢复。
+     */
+    @Volatile
+    private var pendingExitVaultToMainInMemory: Boolean = false
+
     fun setVaultSessionUnlocked(unlocked: Boolean) {
         isVaultSessionUnlocked = unlocked
+    }
+
+    fun requestExitVaultToMain() {
+        isVaultSessionUnlocked = false
+        pendingExitVaultToMainInMemory = true
+        vaultSessionNavPrefs.edit().putBoolean(KEY_PENDING_EXIT_VAULT_TO_MAIN, true).apply()
+    }
+
+    fun consumePendingExitVaultToMain(): Boolean {
+        val inMemory = pendingExitVaultToMainInMemory
+        val persisted = vaultSessionNavPrefs.getBoolean(KEY_PENDING_EXIT_VAULT_TO_MAIN, false)
+        if (!inMemory && !persisted) {
+            return false
+        }
+        pendingExitVaultToMainInMemory = false
+        if (persisted) {
+            vaultSessionNavPrefs.edit().putBoolean(KEY_PENDING_EXIT_VAULT_TO_MAIN, false).apply()
+        }
+        return true
     }
 
     /**
@@ -77,5 +107,10 @@ class AppContainer(context: Context) {
         if (vaultAuthManager.isBiometricEnabled() != enabled) {
             vaultAuthManager.setBiometricEnabled(enabled)
         }
+    }
+
+    private companion object {
+        const val VAULT_SESSION_NAV_PREFS = "vault_session_nav"
+        const val KEY_PENDING_EXIT_VAULT_TO_MAIN = "pending_exit_vault_to_main"
     }
 }

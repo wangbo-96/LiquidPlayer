@@ -826,6 +826,16 @@ class PlayerCoreUnitTest {
                 isLaunchingSystemPicker = true,
             )
         )
+        // 私密保险箱视频严禁自动进入画中画悬浮在桌面继续播放
+        assertFalse(
+            shouldEnableAutoPip(
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPlaybackActive = true,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isPrivateVideo = true,
+            )
+        )
 
         // 2. 后台伴音模式下切应用或锁屏进入后台伴音；按返回键、选字幕、暂停态与私密视频一律暂停
         assertEquals(
@@ -964,6 +974,55 @@ class PlayerCoreUnitTest {
     }
 
     @Test
+    fun `播放私密保险箱视频切至后台或返回桌面时应退出保险箱且不误伤普通视频与页内交互`() {
+        // 私密视频正常进入 onStop（返回桌面、切应用、锁屏）-> 停播、关闭播放页并退出保险箱
+        assertTrue(
+            shouldExitVaultOnBackgroundStop(
+                isPrivateVideo = true,
+                isChangingConfigurations = false,
+                isFinishing = false,
+                isLaunchingSystemPicker = false,
+            )
+        )
+        // 普通视频 -> 保持原有后台行为，不触发保险箱退出
+        assertFalse(
+            shouldExitVaultOnBackgroundStop(
+                isPrivateVideo = false,
+                isChangingConfigurations = false,
+                isFinishing = false,
+                isLaunchingSystemPicker = false,
+            )
+        )
+        // 私密视频旋转屏幕（配置变更）-> 不误退
+        assertFalse(
+            shouldExitVaultOnBackgroundStop(
+                isPrivateVideo = true,
+                isChangingConfigurations = true,
+                isFinishing = false,
+                isLaunchingSystemPicker = false,
+            )
+        )
+        // 私密视频按返回键退出到保险箱列表（isFinishing = true）-> 留在保险箱内
+        assertFalse(
+            shouldExitVaultOnBackgroundStop(
+                isPrivateVideo = true,
+                isChangingConfigurations = false,
+                isFinishing = true,
+                isLaunchingSystemPicker = false,
+            )
+        )
+        // 私密视频内打开系统文件选择器导入字幕/字体 -> 不误退
+        assertFalse(
+            shouldExitVaultOnBackgroundStop(
+                isPrivateVideo = true,
+                isChangingConfigurations = false,
+                isFinishing = false,
+                isLaunchingSystemPicker = true,
+            )
+        )
+    }
+
+    @Test
     fun `连续两次后台恢复启动请求拥有独立序号避免被 StateFlow 去重吞掉`() {
         val first = PlayerLaunchRequest(
             queue = emptyList(),
@@ -1046,13 +1105,22 @@ class PlayerCoreUnitTest {
     }
 
     @Test
-    fun `播放页返回退出时在 onPause 阶段立即停声而后台听音与切后台不误停`() {
+    fun `播放页返回退出或触发返回桌面时立即停声而后台听音与合法画中画不误停`() {
         // 正常返回退出（isFinishing = true）-> 立即暂停停声
         assertTrue(
             shouldPauseImmediatelyOnPause(
                 isFinishing = true,
                 isChangingConfigurations = false,
                 isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = false,
+                isScreenInteractive = true,
+                canAutoPip = true,
+                isPipCapable = true,
             )
         )
         // 手动点击「后台听音」主动 finish -> 保持声音继续在后台播放
@@ -1061,6 +1129,15 @@ class PlayerCoreUnitTest {
                 isFinishing = true,
                 isChangingConfigurations = false,
                 isSwitchingToBackgroundAudio = true,
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = false,
+                isScreenInteractive = true,
+                canAutoPip = false,
+                isPipCapable = false,
             )
         )
         // 配置变更重建 -> 不误停
@@ -1069,16 +1146,294 @@ class PlayerCoreUnitTest {
                 isFinishing = true,
                 isChangingConfigurations = true,
                 isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = false,
+                isScreenInteractive = true,
+                canAutoPip = false,
+                isPipCapable = false,
             )
         )
-        // 按 Home / 画中画 / 锁屏切后台（isFinishing = false）-> 交由 onStop 策略处理
+        // 退至后台设为「暂停播放」：onUserLeaveHint 与 onPause 均立即停声（不等 onStop）
+        assertTrue(
+            shouldPauseImmediatelyOnUserLeave(
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        assertTrue(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = false,
+                isScreenInteractive = true,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        // 私密保险箱视频无论何种后台策略，返回桌面时均立即停声
+        assertTrue(
+            shouldPauseImmediatelyOnUserLeave(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isPrivateVideo = true,
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        assertTrue(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPrivateVideo = true,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = false,
+                isScreenInteractive = true,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        // 自动画中画且设备/权限允许：返回桌面不误停，交由 PiP 衔接；锁屏或权限被禁用则立即停声
+        assertFalse(
+            shouldPauseImmediatelyOnUserLeave(
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPrivateVideo = false,
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                canAutoPip = true,
+                isPipCapable = true,
+            )
+        )
         assertFalse(
             shouldPauseImmediatelyOnPause(
                 isFinishing = false,
                 isChangingConfigurations = false,
                 isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = false,
+                isScreenInteractive = true,
+                canAutoPip = true,
+                isPipCapable = true,
             )
         )
+        assertTrue(
+            shouldPauseImmediatelyOnUserLeave(
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPrivateVideo = false,
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                canAutoPip = true,
+                isPipCapable = false,
+            )
+        )
+        assertTrue(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = false,
+                isScreenInteractive = false,
+                canAutoPip = true,
+                isPipCapable = true,
+            )
+        )
+        // 自动画中画模式下视频尚未进入播放态（如缓冲中 canAutoPip = false）：返回桌面立即停声
+        assertTrue(
+            shouldPauseImmediatelyOnUserLeave(
+                behavior = BackgroundLeaveBehavior.AUTO_PIP,
+                isPrivateVideo = false,
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        // 自动后台伴音（普通视频）：亮屏返回桌面与锁屏均不误停
+        assertFalse(
+            shouldPauseImmediatelyOnUserLeave(
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isPrivateVideo = false,
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        assertFalse(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.BACKGROUND_AUDIO,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = true,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = true,
+                isScreenInteractive = false,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        // 手动进入画中画或拉起系统权限/文件选择器时不提前误停
+        assertFalse(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = true,
+                isInMultiWindowMode = false,
+                isScreenInteractive = true,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        assertFalse(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = true,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = false,
+                isScreenInteractive = true,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        // 画中画亮屏期间不误停；非后台伴音模式下画中画锁屏立即停声
+        assertFalse(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = true,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = true,
+                isScreenInteractive = true,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        assertTrue(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = true,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = true,
+                isScreenInteractive = false,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        // 分屏亮屏下点按另一窗口触发 onPause 不误停；若分屏内直接返回桌面则 onUserLeaveHint 立即停声
+        assertFalse(
+            shouldPauseImmediatelyOnPause(
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                isInMultiWindowMode = true,
+                isScreenInteractive = true,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        assertTrue(
+            shouldPauseImmediatelyOnUserLeave(
+                behavior = BackgroundLeaveBehavior.PAUSE,
+                isPrivateVideo = false,
+                isFinishing = false,
+                isChangingConfigurations = false,
+                isSwitchingToBackgroundAudio = false,
+                isLaunchingSystemPicker = false,
+                isInPipMode = false,
+                isEnteringManualPip = false,
+                canAutoPip = false,
+                isPipCapable = true,
+            )
+        )
+        // 系统返回桌面/全面屏手势广播 reason 过滤：命中 homekey / fs_gesture / recentapps，排除通知栏与电源菜单
+        assertTrue(isHomeOrRecentsSystemDialogReason("homekey"))
+        assertTrue(isHomeOrRecentsSystemDialogReason("fs_gesture"))
+        assertTrue(isHomeOrRecentsSystemDialogReason("FS_GESTURE"))
+        assertTrue(isHomeOrRecentsSystemDialogReason("recentapps"))
+        assertTrue(isHomeOrRecentsSystemDialogReason("gesture"))
+        assertFalse(isHomeOrRecentsSystemDialogReason(null))
+        assertFalse(isHomeOrRecentsSystemDialogReason(""))
+        assertFalse(isHomeOrRecentsSystemDialogReason("shade"))
+        assertFalse(isHomeOrRecentsSystemDialogReason("globalactions"))
+        assertFalse(isHomeOrRecentsSystemDialogReason("assist"))
     }
 
     @Test

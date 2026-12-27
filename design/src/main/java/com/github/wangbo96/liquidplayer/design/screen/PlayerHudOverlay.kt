@@ -7,10 +7,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +48,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -66,16 +68,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChangedIgnoreConsumed
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -138,6 +142,7 @@ import com.github.wangbo96.liquidplayer.design.model.DecoderMode
 import com.github.wangbo96.liquidplayer.design.model.OrientationLockMode
 import com.github.wangbo96.liquidplayer.design.model.PlayerGestureHintUi
 import com.github.wangbo96.liquidplayer.design.model.PlayerHudUiState
+import com.github.wangbo96.liquidplayer.design.model.PlayerStatusHintIcon
 import com.github.wangbo96.liquidplayer.design.model.SleepTimerMode
 import com.github.wangbo96.liquidplayer.design.model.formatDeltaMs
 import com.github.wangbo96.liquidplayer.design.model.formatDurationMs
@@ -220,9 +225,9 @@ data class PlayerHudCallbacks(
  *    （底部峰值 `0.18f * bottomChromeReveal`、顶部峰值 `0.14f * topChromeReveal`，中央观影区归零），保障极亮白场可读性；
  * 3. 显隐过渡采用真实光线弯曲 `opticalReveal`（`220ms` 显影 / `260ms` 消融），不覆盖 `liquidGlass` 底层的折射曲率生长透明度，
  *    完全隐藏（`reveal <= 0.005f`）时整棵子树移出组合，沉浸观影期 GPU Backdrop 开销为 0%；
- * 4. 底部一体化面板支持**跟手 1:1 弹性拖拽展开/收起与超拉橡皮筋回弹（`tanh` 阻尼最高 `+24.dp`）**：
- *    在收起态面板非滑块区上滑可 1:1 拉出上次使用的工具面板（默认 `Speed`），在展开态抽屉顶部抓手/标题栏上下拖拽可
- *    1:1 连续调制面板可见高度与玻璃厚度（`blurRadius: 0.dp <-> 20.dp`、`backingAlpha: 0.14f <-> 0.26f`），并联动字幕实时避让。
+ * 4. 底部一体化面板点击工具按钮原地共面展开为抽屉，展开态支持**拖动顶部抓手/标题栏 1:1 弹性伸缩/收起与超拉橡皮筋回弹（`tanh` 阻尼最高 `+24.dp`）**：
+ *    可 1:1 连续调制面板可见高度与玻璃厚度（`blurRadius: 0.dp <-> 20.dp`、`backingAlpha: 0.14f <-> 0.26f`），并联动字幕实时避让；
+ *    收起态播控面板不响应上滑拉出工具抽屉，避免误触弹出倍速等设置面板。
  */
 @Composable
 fun PlayerHudOverlay(
@@ -236,7 +241,6 @@ fun PlayerHudOverlay(
     val increaseContrast = a11y.increaseContrast
 
     var activePanel by remember { mutableStateOf(PlayerToolPanel.None) }
-    var lastUsedPanel by remember { mutableStateOf(PlayerToolPanel.Speed) }
     var isFingerDraggingDrawer by remember { mutableStateOf(false) }
 
     var isScrubbing by remember { mutableStateOf(false) }
@@ -245,13 +249,6 @@ fun PlayerHudOverlay(
 
     var viewportHeightPx by remember { mutableIntStateOf(0) }
     var bottomChromeOuterHeightPx by remember { mutableIntStateOf(0) }
-
-    // 记录用户最近一次打开的工具面板，供底部胶囊上滑手势直接拉出
-    LaunchedEffect(activePanel) {
-        if (activePanel != PlayerToolPanel.None) {
-            lastUsedPanel = activePanel
-        }
-    }
 
     // 锁屏激活时自动收起已展开的工具抽屉
     LaunchedEffect(state.isScreenLocked) {
@@ -500,7 +497,6 @@ fun PlayerHudOverlay(
                     state = state,
                     callbacks = callbacks,
                     activePanel = activePanel,
-                    lastUsedPanel = lastUsedPanel,
                     isLandscape = isLandscape,
                     reveal = bottomChromeReveal,
                     reduceMotion = reduceMotion,
@@ -1107,6 +1103,11 @@ private fun PlayerTopStartBackAndTitleCluster(
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .heightIn(min = 40.dp)
+                .liquidTouchFeedback(
+                    enabled = reveal > 0.2f,
+                    expandScale = 1.03f,
+                    interactionSource = titleNoopInteraction,
+                )
                 .liquidGlass(
                     shape = titleCapsuleShape,
                     backdrop = backdrop,
@@ -1243,62 +1244,75 @@ private fun PlayerTopEndToolsCapsule(
     val scale = opticalScale(reveal, reduceMotion)
     val buttonSize = 36.dp
 
-    Row(
-        modifier = modifier
-            .heightIn(min = 40.dp)
-            .liquidGlass(
-                shape = ContinuousCapsuleShape,
-                backdrop = backdrop,
-                forceDarkGlass = true,
-                variant = LiquidGlassVariant.Clear,
-                opticalReveal = reveal,
-                layerBlock = {
+    Box(
+        modifier = modifier.heightIn(min = 40.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        // 独立背景玻璃层：避免 DrawBackdropNode 内部 layoutLayerBlock(clip = true) 裁掉子按钮焦散溢光与凝胶位移
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .liquidGlass(
+                    shape = ContinuousCapsuleShape,
+                    backdrop = backdrop,
+                    forceDarkGlass = true,
+                    variant = LiquidGlassVariant.Clear,
+                    opticalReveal = reveal,
+                    layerBlock = {
+                        scaleX = scale
+                        scaleY = scale
+                    },
+                ),
+        )
+        Row(
+            modifier = Modifier
+                .heightIn(min = 40.dp)
+                .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
-                },
+                    alpha = contentAlpha
+                }
+                .clickable(
+                    interactionSource = noopInteraction,
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(horizontal = 5.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            DecoderModePanelButton(
+                decoderMode = state.decoderMode,
+                enabled = reveal > 0.2f,
+                height = buttonSize,
+                onClick = onToggleDecoder,
             )
-            .clip(ContinuousCapsuleShape)
-            .clickable(
-                interactionSource = noopInteraction,
-                indication = null,
-                onClick = {},
+            PlayerHudInnerIconButton(
+                icon = Icons.Rounded.ScreenRotation,
+                contentDescription = liquidText("旋转屏幕", "Rotate Screen"),
+                enabled = reveal > 0.2f,
+                active = state.orientationLock != OrientationLockMode.Sensor,
+                buttonSize = buttonSize,
+                onClick = onToggleOrientation,
             )
-            .padding(horizontal = 5.dp, vertical = 2.dp)
-            .graphicsLayer { alpha = contentAlpha },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        DecoderModePanelButton(
-            decoderMode = state.decoderMode,
-            enabled = reveal > 0.2f,
-            height = buttonSize,
-            onClick = onToggleDecoder,
-        )
-        PlayerHudInnerIconButton(
-            icon = Icons.Rounded.ScreenRotation,
-            contentDescription = liquidText("旋转屏幕", "Rotate Screen"),
-            enabled = reveal > 0.2f,
-            active = state.orientationLock != OrientationLockMode.Sensor,
-            buttonSize = buttonSize,
-            onClick = onToggleOrientation,
-        )
-        PlayerHudInnerIconButton(
-            icon = Icons.Rounded.Equalizer,
-            contentDescription = liquidText("均衡器与音效", "Audio Effects"),
-            enabled = reveal > 0.2f,
-            active = state.audioEffect.enabled,
-            buttonSize = buttonSize,
-            onClick = onOpenAudioEffects,
-        )
-        PlayerHudInnerIconButton(
-            icon = if (state.isDlnaCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
-            contentDescription = liquidText("DLNA 无线投屏", "Cast via DLNA"),
-            enabled = reveal > 0.2f,
-            active = state.isDlnaCasting,
-            activeTint = Color(0xFF34D399),
-            buttonSize = buttonSize,
-            onClick = onOpenDlnaCast,
-        )
+            PlayerHudInnerIconButton(
+                icon = Icons.Rounded.Equalizer,
+                contentDescription = liquidText("均衡器与音效", "Audio Effects"),
+                enabled = reveal > 0.2f,
+                active = state.audioEffect.enabled,
+                buttonSize = buttonSize,
+                onClick = onOpenAudioEffects,
+            )
+            PlayerHudInnerIconButton(
+                icon = if (state.isDlnaCasting) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                contentDescription = liquidText("DLNA 无线投屏", "Cast via DLNA"),
+                enabled = reveal > 0.2f,
+                active = state.isDlnaCasting,
+                activeTint = Color(0xFF34D399),
+                buttonSize = buttonSize,
+                onClick = onOpenDlnaCast,
+            )
+        }
     }
 }
 
@@ -1361,10 +1375,9 @@ private fun DecoderModePanelButton(
 }
 
 /**
- * 底部共面一体化液态玻璃容器（支持跟手 1:1 弹性拖拽展开/收起 + 超拉 `tanh` 橡皮筋弹性过冲 `+24.dp`）：
- * - 内容按 `1:1` 真实比例无压缩排版，外层玻璃外壳高度在 `collapsedHeightPx` 与 `expandedHeightPx` 之间随手指 1:1 连续拉伸；
+ * 底部共面一体化液态玻璃容器（点击工具按钮展开抽屉，展开态支持拖动抓手 1:1 弹性伸缩/收起 + 超拉 `tanh` 橡皮筋弹性过冲 `+24.dp`）：
+ * - 内容按 `1:1` 真实比例无压缩排版，外层玻璃外壳高度在 `collapsedHeightPx` 与 `expandedHeightPx` 之间随展开进度连续拉伸；
  * - 玻璃厚度（`blurRadius: 0.dp <-> 20.dp`、`backingAlpha: 0.14f <-> 0.26f`）与圆角（`26.dp <-> 28.dp`）随 `morphProgress` 实时插值；
- * - 在收起态播控面板的非进度条区域向上滑动可直接拉出 [lastUsedPanel]（默认 `Speed`）；
  * - 在展开态抽屉顶部抓手/标题栏上下拖拽可 1:1 调整高度，向上超拉触发最高 `+24.dp` 橡皮筋拉伸，松手按速度与阈值弹簧落位。
  */
 @Composable
@@ -1372,7 +1385,6 @@ private fun PlayerCoplanarBottomChrome(
     state: PlayerHudUiState,
     callbacks: PlayerHudCallbacks,
     activePanel: PlayerToolPanel,
-    lastUsedPanel: PlayerToolPanel,
     isLandscape: Boolean,
     reveal: Float,
     reduceMotion: Boolean,
@@ -1402,7 +1414,7 @@ private fun PlayerCoplanarBottomChrome(
 
     // 保留当前正在渲染/拖拽中的目标面板，避免收起动画中途内容瞬间消失
     var retainedDrawerPanel by remember {
-        mutableStateOf(if (activePanel != PlayerToolPanel.None) activePanel else lastUsedPanel)
+        mutableStateOf(if (activePanel != PlayerToolPanel.None) activePanel else PlayerToolPanel.Speed)
     }
     if (activePanel != PlayerToolPanel.None) {
         retainedDrawerPanel = activePanel
@@ -1484,7 +1496,7 @@ private fun PlayerCoplanarBottomChrome(
         dragVirtualHeightPx = (dragVirtualHeightPx - deltaYRootPx).coerceAtLeast(minFloor)
     }
 
-    fun finishDrawerFingerDrag(velocityYPxPerSec: Float, startedFromOpen: Boolean) {
+    fun finishDrawerFingerDrag(velocityYPxPerSec: Float) {
         callbacks.onInteractionTick()
         val (releaseProgress, releaseOvershoot) = computeProgressAndOvershoot(
             virtualHeightPx = dragVirtualHeightPx,
@@ -1497,8 +1509,7 @@ private fun PlayerCoplanarBottomChrome(
         val shouldSettleOpen = when {
             velocityYPxPerSec < -520f -> true
             velocityYPxPerSec > 580f -> false
-            startedFromOpen -> releaseProgress >= 0.56f
-            else -> releaseProgress >= 0.30f
+            else -> releaseProgress >= 0.56f
         }
         val settledPanel = if (shouldSettleOpen) retainedDrawerPanel else PlayerToolPanel.None
         onCommitPanel(settledPanel)
@@ -1573,29 +1584,49 @@ private fun PlayerCoplanarBottomChrome(
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        SubcomposeLayout(
+        Box(
             modifier = Modifier
                 .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .liquidGlass(
-                    shape = containerShape,
-                    backdrop = backdrop,
-                    spec = interpolatedGlassSpec,
-                    forceDarkGlass = true,
-                    variant = resolvedVariant,
-                    opticalReveal = reveal,
-                    layerBlock = {
+                .fillMaxWidth(),
+        ) {
+            // 独立背景玻璃层：脱离前景 SubcomposeLayout，避免 DrawBackdropNode 硬编码 clip 裁掉收起态按钮焦散溢光
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .liquidGlass(
+                        shape = containerShape,
+                        backdrop = backdrop,
+                        spec = interpolatedGlassSpec,
+                        forceDarkGlass = true,
+                        variant = resolvedVariant,
+                        opticalReveal = reveal,
+                        layerBlock = {
+                            scaleX = scale
+                            scaleY = scale
+                        },
+                    ),
+            )
+            SubcomposeLayout(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
-                    },
-                )
-                .clip(containerShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-        ) { constraints ->
+                    }
+                    // 仅在抽屉展开/拖拽过渡期间裁剪内容高度；收起态静止时不裁剪，避免切掉播控按钮的焦散溢光
+                    .then(
+                        if (isDraggingDrawer || morphProgress > 0.005f || activePanel != PlayerToolPanel.None) {
+                            Modifier.clip(containerShape)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) { constraints ->
             val childConstraints = constraints.copy(
                 minHeight = 0,
                 maxHeight = Constraints.Infinity,
@@ -1634,13 +1665,6 @@ private fun PlayerCoplanarBottomChrome(
                             onSliderChange = onSliderChange,
                             onSliderChangeFinished = onSliderChangeFinished,
                             onOpenPanel = onTogglePanel,
-                            onPullOpenDragStart = {
-                                val target = lastUsedPanel.takeIf { it != PlayerToolPanel.None }
-                                    ?: PlayerToolPanel.Speed
-                                beginDrawerFingerDrag(target)
-                            },
-                            onPullOpenDragDelta = ::updateDrawerFingerDrag,
-                            onPullOpenDragEnd = { vy -> finishDrawerFingerDrag(vy, startedFromOpen = false) },
                         )
                     }
                 }.firstOrNull()?.measure(childConstraints)
@@ -1667,7 +1691,7 @@ private fun PlayerCoplanarBottomChrome(
                             overshootStretchPx = overshootPx,
                             onHeaderDragStart = { beginDrawerFingerDrag(panelToCompose) },
                             onHeaderDragDelta = ::updateDrawerFingerDrag,
-                            onHeaderDragEnd = { vy -> finishDrawerFingerDrag(vy, startedFromOpen = true) },
+                            onHeaderDragEnd = ::finishDrawerFingerDrag,
                             onCollapse = { onCommitPanel(PlayerToolPanel.None) },
                         )
                     }
@@ -1715,112 +1739,16 @@ private fun PlayerCoplanarBottomChrome(
                     expandedPlaceable.placeRelative(0, 0)
                 }
             }
+            }
         }
     }
 }
 
 /**
- * 为收起态底部胶囊的非进度条区域挂载非侵入式**向上拉出共面抽屉**手势：
- * - 不消费 `down` 事件，保证所有按钮 `clickable`、`liquidTouchFeedback` 与快捷栏横向滚动 `horizontalScroll` 零冲突；
- * - 仅当手指明显沿纵向向上滑动超过 `touchSlop`（`dy < 0 && abs(dy) > abs(dx) * 1.15f`）时接管为 1:1 抽屉拉起手势。
- */
-@Composable
-private fun Modifier.pullUpToOpenCoplanarDrawer(
-    enabled: Boolean,
-    onDragStart: () -> Unit,
-    onDragDelta: (Float) -> Unit,
-    onDragEnd: (velocityYPxPerSec: Float) -> Unit,
-): Modifier {
-    if (!enabled) return this
-    val touchSlop = LocalViewConfiguration.current.touchSlop
-    val currentOnStart by rememberUpdatedState(onDragStart)
-    val currentOnDelta by rememberUpdatedState(onDragDelta)
-    val currentOnEnd by rememberUpdatedState(onDragEnd)
-    var nodeCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-
-    return this
-        .onGloballyPositioned { nodeCoords = it }
-        .pointerInput(touchSlop) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val coords = nodeCoords
-                val startRoot = if (coords != null && coords.isAttached) {
-                    coords.localToRoot(down.position)
-                } else {
-                    down.position
-                }
-                val velocityTracker = VelocityTracker()
-                velocityTracker.addPosition(down.uptimeMillis, startRoot)
-
-                var lockedVerticalPull = false
-                var lastRootY = startRoot.y
-
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id }
-                            ?: event.changes.firstOrNull()
-                            ?: break
-
-                        val liveCoords = nodeCoords
-                        val currentRoot = if (liveCoords != null && liveCoords.isAttached) {
-                            liveCoords.localToRoot(change.position)
-                        } else {
-                            change.position
-                        }
-
-                        if (change.changedToUpIgnoreConsumed() || !change.pressed) {
-                            if (lockedVerticalPull) {
-                                change.consume()
-                                val vy = velocityTracker.calculateVelocity().y
-                                lockedVerticalPull = false
-                                currentOnEnd(vy)
-                            }
-                            break
-                        }
-
-                        velocityTracker.addPosition(change.uptimeMillis, currentRoot)
-
-                        if (!lockedVerticalPull) {
-                            val totalDx = currentRoot.x - startRoot.x
-                            val totalDy = currentRoot.y - startRoot.y
-                            if (abs(totalDx) > touchSlop && abs(totalDx) >= abs(totalDy)) {
-                                // 横向滚动快捷栏，主动退出本手势不干扰滚动
-                                break
-                            }
-                            if (totalDy < -touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
-                                lockedVerticalPull = true
-                                lastRootY = currentRoot.y
-                                currentOnStart()
-                                val initialPullDelta = totalDy + touchSlop
-                                if (initialPullDelta < 0f) {
-                                    currentOnDelta(initialPullDelta)
-                                }
-                                change.consume()
-                            }
-                        } else if (change.positionChangedIgnoreConsumed()) {
-                            val dyRoot = currentRoot.y - lastRootY
-                            lastRootY = currentRoot.y
-                            change.consume()
-                            if (abs(dyRoot) > 0.1f) {
-                                currentOnDelta(dyRoot)
-                            }
-                        }
-                    }
-                } finally {
-                    if (lockedVerticalPull) {
-                        currentOnEnd(0f)
-                    }
-                }
-            }
-        }
-}
-
-/**
  * 常态底部 `Clear` 播控舱内部三层布局：
- * 1. 快捷工具行（支持上滑拉出抽屉）：`音轨/字幕 · 倍速 · A-B 复读 · 画面比例 · 后台听音 · 画中画 · 单集循环 · 睡眠定时`；
- * 2. Lift-to-Glass 进度与等宽时间行（独占横向精准拖帧，不触发纵向抽屉手势）；
- * 3. 核心主控行（支持上滑拉出抽屉）：左 `防误触锁屏` ｜ 中 `上一集 · 播放/暂停 (1.08x 膨胀) · 下一集` ｜ 右 `快速截图 + 缩放/镜像复位`。
+ * 1. 快捷工具行：`音轨/字幕 · 倍速 · A-B 复读 · 画面比例 · 后台听音 · 画中画 · 单集循环 · 睡眠定时`；
+ * 2. Lift-to-Glass 进度与等宽时间行；
+ * 3. 核心主控行：左 `防误触锁屏` ｜ 中 `上一集 · 播放/暂停 (1.08x 膨胀) · 下一集` ｜ 右 `快速截图`。
  */
 @Composable
 private fun PlayerPlaybackCapsuleBody(
@@ -1838,111 +1766,168 @@ private fun PlayerPlaybackCapsuleBody(
     onSliderChange: (Float) -> Unit,
     onSliderChangeFinished: () -> Unit,
     onOpenPanel: (PlayerToolPanel) -> Unit,
-    onPullOpenDragStart: () -> Unit,
-    onPullOpenDragDelta: (Float) -> Unit,
-    onPullOpenDragEnd: (Float) -> Unit,
 ) {
-    val quickButtonSize = if (isLandscape) 36.dp else 38.dp
+    val quickButtonSize = 36.dp
     val subtitlesActive = state.subtitlesEnabled && state.subtitleTracks.any { it.isSelected }
     val speedModified = abs(state.playbackSpeed - 1.0f) > 0.01f
     val hasZoomOrMirror = abs(state.zoomScale - 1.0f) > 0.005f || state.isMirrored
     val aspectModified = state.aspectRatioMode != AspectRatioMode.Fit || hasZoomOrMirror
     val dividerAlpha = if (increaseContrast) 0.30f else 0.15f
 
-    // 第 1 层：快捷工具行（窄屏可平滑横向滚动，纵向向上滑动拉出上次使用的工具抽屉）
+    var quickRowScrollOffsetPx by remember { mutableFloatStateOf(0f) }
+    var quickRowMaxScrollPx by remember { mutableIntStateOf(0) }
+    val quickScrollState = rememberScrollableState { delta ->
+        val maxScroll = quickRowMaxScrollPx.toFloat()
+        if (maxScroll <= 0f) {
+            0f
+        } else {
+            val prev = quickRowScrollOffsetPx
+            val next = (prev - delta).coerceIn(0f, maxScroll)
+            quickRowScrollOffsetPx = next
+            prev - next
+        }
+    }
+
+    // 第 1 层：快捷工具行（放得下时完全不挂载滚动与裁剪，360° 释放按钮焦散溢光；极窄屏溢出时才启用横向滚动且垂直方向不裁剪）
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pullUpToOpenCoplanarDrawer(
-                enabled = interactive,
-                onDragStart = onPullOpenDragStart,
-                onDragDelta = onPullOpenDragDelta,
-                onDragEnd = onPullOpenDragEnd,
-            ),
+        modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PlayerHudInnerIconButton(
-                icon = Icons.Rounded.Subtitles,
-                contentDescription = liquidText("音轨与字幕", "Audio & Subtitles"),
-                enabled = interactive,
-                active = subtitlesActive,
-                buttonSize = quickButtonSize,
-                onClick = { onOpenPanel(PlayerToolPanel.Tracks) },
+        Layout(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (quickRowMaxScrollPx > 0) {
+                        Modifier
+                            .drawWithContent {
+                                // 极窄屏横向滚动仅裁剪左右边界，垂直方向留出充足余量以免切掉焦散光晕
+                                val verticalBleedPx = 120.dp.toPx()
+                                clipRect(
+                                    left = 0f,
+                                    top = -verticalBleedPx,
+                                    right = size.width,
+                                    bottom = size.height + verticalBleedPx,
+                                ) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            }
+                            .scrollable(
+                                state = quickScrollState,
+                                orientation = Orientation.Horizontal,
+                                enabled = interactive,
+                            )
+                    } else {
+                        Modifier
+                    }
+                ),
+            content = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlayerHudInnerIconButton(
+                        icon = Icons.Rounded.Subtitles,
+                        contentDescription = liquidText("音轨与字幕", "Audio & Subtitles"),
+                        enabled = interactive,
+                        active = subtitlesActive,
+                        buttonSize = quickButtonSize,
+                        onClick = { onOpenPanel(PlayerToolPanel.Tracks) },
+                    )
+                    PlayerHudInnerTextChip(
+                        text = formatCompactSpeed(state.playbackSpeed),
+                        enabled = interactive,
+                        active = speedModified,
+                        buttonHeight = quickButtonSize,
+                        onClick = { onOpenPanel(PlayerToolPanel.Speed) },
+                    )
+                    PlayerHudInnerTextChip(
+                        text = "A-B",
+                        enabled = interactive,
+                        active = state.abRepeatStartMs != null,
+                        activeTint = Color(0xFFFBBF24),
+                        buttonHeight = quickButtonSize,
+                        onClick = { onOpenPanel(PlayerToolPanel.AbRepeat) },
+                    )
+                    PlayerHudInnerIconButton(
+                        icon = Icons.Rounded.AspectRatio,
+                        contentDescription = liquidText("画面比例与镜像", "Aspect Ratio"),
+                        enabled = interactive,
+                        active = aspectModified,
+                        buttonSize = quickButtonSize,
+                        onClick = { onOpenPanel(PlayerToolPanel.AspectRatio) },
+                    )
+                    PlayerHudInnerIconButton(
+                        icon = Icons.Rounded.Headphones,
+                        contentDescription = liquidText("后台听音", "Background Audio"),
+                        enabled = interactive,
+                        buttonSize = quickButtonSize,
+                        onClick = {
+                            callbacks.onInteractionTick()
+                            callbacks.onSwitchBackgroundAudio()
+                        },
+                    )
+                    if (state.isPipSupported) {
+                        PlayerHudInnerIconButton(
+                            icon = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = liquidText("画中画", "Picture-in-Picture"),
+                            enabled = interactive,
+                            buttonSize = quickButtonSize,
+                            onClick = {
+                                callbacks.onInteractionTick()
+                                callbacks.onEnterPip()
+                            },
+                        )
+                    }
+                    PlayerHudInnerIconButton(
+                        icon = if (state.isRepeatOne) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = if (state.isRepeatOne) {
+                            liquidText("单集循环", "Loop One")
+                        } else {
+                            liquidText("顺序播放", "Play In Order")
+                        },
+                        enabled = interactive,
+                        active = state.isRepeatOne,
+                        buttonSize = quickButtonSize,
+                        onClick = {
+                            callbacks.onInteractionTick()
+                            callbacks.onToggleRepeatOne()
+                        },
+                    )
+                    PlayerHudInnerIconButton(
+                        icon = Icons.Rounded.Bedtime,
+                        contentDescription = liquidText("睡眠定时", "Sleep Timer"),
+                        enabled = interactive,
+                        active = state.sleepTimerMode != SleepTimerMode.Off,
+                        activeTint = Color(0xFF7DD3FC),
+                        buttonSize = quickButtonSize,
+                        onClick = { onOpenPanel(PlayerToolPanel.SleepTimer) },
+                    )
+                }
+            },
+        ) { measurables, constraints ->
+            val placeable = measurables.first().measure(
+                constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity),
             )
-            PlayerHudInnerTextChip(
-                text = formatCompactSpeed(state.playbackSpeed),
-                enabled = interactive,
-                active = speedModified,
-                buttonHeight = quickButtonSize,
-                onClick = { onOpenPanel(PlayerToolPanel.Speed) },
-            )
-            PlayerHudInnerTextChip(
-                text = "A-B",
-                enabled = interactive,
-                active = state.abRepeatStartMs != null,
-                activeTint = Color(0xFFFBBF24),
-                buttonHeight = quickButtonSize,
-                onClick = { onOpenPanel(PlayerToolPanel.AbRepeat) },
-            )
-            PlayerHudInnerIconButton(
-                icon = Icons.Rounded.AspectRatio,
-                contentDescription = liquidText("画面比例与镜像", "Aspect Ratio"),
-                enabled = interactive,
-                active = aspectModified,
-                buttonSize = quickButtonSize,
-                onClick = { onOpenPanel(PlayerToolPanel.AspectRatio) },
-            )
-            PlayerHudInnerIconButton(
-                icon = Icons.Rounded.Headphones,
-                contentDescription = liquidText("后台听音", "Background Audio"),
-                enabled = interactive,
-                buttonSize = quickButtonSize,
-                onClick = {
-                    callbacks.onInteractionTick()
-                    callbacks.onSwitchBackgroundAudio()
-                },
-            )
-            if (state.isPipSupported) {
-                PlayerHudInnerIconButton(
-                    icon = Icons.Rounded.PictureInPictureAlt,
-                    contentDescription = liquidText("画中画", "Picture-in-Picture"),
-                    enabled = interactive,
-                    buttonSize = quickButtonSize,
-                    onClick = {
-                        callbacks.onInteractionTick()
-                        callbacks.onEnterPip()
-                    },
-                )
+            val viewportWidth = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                placeable.width
             }
-            PlayerHudInnerIconButton(
-                icon = if (state.isRepeatOne) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                contentDescription = if (state.isRepeatOne) {
-                    liquidText("单集循环", "Loop One")
+            val maxScroll = (placeable.width - viewportWidth).coerceAtLeast(0)
+            if (quickRowMaxScrollPx != maxScroll) {
+                quickRowMaxScrollPx = maxScroll
+                if (quickRowScrollOffsetPx > maxScroll.toFloat()) {
+                    quickRowScrollOffsetPx = maxScroll.toFloat()
+                }
+            }
+            layout(viewportWidth, placeable.height) {
+                val x = if (maxScroll > 0) {
+                    -quickRowScrollOffsetPx.roundToInt()
                 } else {
-                    liquidText("顺序播放", "Play In Order")
-                },
-                enabled = interactive,
-                active = state.isRepeatOne,
-                buttonSize = quickButtonSize,
-                onClick = {
-                    callbacks.onInteractionTick()
-                    callbacks.onToggleRepeatOne()
-                },
-            )
-            PlayerHudInnerIconButton(
-                icon = Icons.Rounded.Bedtime,
-                contentDescription = liquidText("睡眠定时", "Sleep Timer"),
-                enabled = interactive,
-                active = state.sleepTimerMode != SleepTimerMode.Off,
-                activeTint = Color(0xFF7DD3FC),
-                buttonSize = quickButtonSize,
-                onClick = { onOpenPanel(PlayerToolPanel.SleepTimer) },
-            )
+                    (viewportWidth - placeable.width) / 2
+                }
+                placeable.placeRelative(x, 0)
+            }
         }
     }
 
@@ -1963,16 +1948,9 @@ private fun PlayerPlaybackCapsuleBody(
         onTimerBadgeClick = { onOpenPanel(PlayerToolPanel.SleepTimer) },
     )
 
-    // 分割区与第 3 层主控行：同样支持非滑块区向上滑动拉出共面工具抽屉
+    // 分割区与第 3 层主控行
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pullUpToOpenCoplanarDrawer(
-                enabled = interactive,
-                onDragStart = onPullOpenDragStart,
-                onDragDelta = onPullOpenDragDelta,
-                onDragEnd = onPullOpenDragEnd,
-            ),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Spacer(modifier = Modifier.height(if (isLandscape) 4.dp else 6.dp))
         LiquidGlassDivider(
@@ -1989,7 +1967,7 @@ private fun PlayerPlaybackCapsuleBody(
         ) {
             // 左侧：防误触锁屏
             Box(
-                modifier = Modifier.width(if (hasZoomOrMirror) 84.dp else 56.dp),
+                modifier = Modifier.width(56.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 PlayerHudInnerIconButton(
@@ -2165,38 +2143,16 @@ private fun PlayerPlaybackCapsuleBody(
                     .background(Color.White.copy(alpha = dividerAlpha)),
             )
 
-            // 右侧：快速截图 + 画面缩放/镜像一键复位（仅在存在缩放或镜像变换时出现，对称平衡左栏宽度）
-            Row(
-                modifier = Modifier.width(if (hasZoomOrMirror) 84.dp else 56.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
+            // 右侧：快速截图（对称平衡左栏宽度）
+            Box(
+                modifier = Modifier.width(56.dp),
+                contentAlignment = Alignment.CenterEnd,
             ) {
-                if (hasZoomOrMirror) {
-                    PlayerHudInnerIconButton(
-                        icon = Icons.Rounded.Refresh,
-                        contentDescription = liquidText("复位画面缩放与镜像", "Reset Zoom & Mirror"),
-                        enabled = interactive,
-                        active = true,
-                        activeTint = Color(0xFF7DD3FC),
-                        buttonSize = 38.dp,
-                        iconSize = 19.dp,
-                        onClick = {
-                            callbacks.onInteractionTick()
-                            if (abs(state.zoomScale - 1.0f) > 0.005f) {
-                                callbacks.onResetZoom()
-                            }
-                            if (state.isMirrored) {
-                                callbacks.onToggleMirror()
-                            }
-                        },
-                    )
-                }
-
                 PlayerHudInnerIconButton(
                     icon = Icons.Rounded.CameraAlt,
                     contentDescription = liquidText("快速截图", "Capture Screenshot"),
                     enabled = interactive,
-                    buttonSize = if (hasZoomOrMirror) 38.dp else 42.dp,
+                    buttonSize = 42.dp,
                     iconSize = 20.dp,
                     onClick = {
                         callbacks.onInteractionTick()
@@ -3198,7 +3154,7 @@ private fun PlayerHudInnerTextChip(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -3466,6 +3422,18 @@ private fun PlayerGestureHintCapsule(
                 )
             }
 
+            is PlayerGestureHintUi.StatusNotice -> {
+                StatusNoticeIcon(icon = hint.icon)
+                Text(
+                    text = hint.text,
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
             is PlayerGestureHintUi.Message -> {
                 Text(
                     text = hint.text,
@@ -3477,6 +3445,67 @@ private fun PlayerGestureHintCapsule(
 
             PlayerGestureHintUi.None -> Unit
         }
+    }
+}
+
+/**
+ * 顶部状态提示胶囊内的白色小图标（硬/软解采用与顶栏一致的紧凑 `HW` / `SW` 徽标）。
+ */
+@Composable
+private fun StatusNoticeIcon(icon: PlayerStatusHintIcon) {
+    when (icon) {
+        PlayerStatusHintIcon.RepeatOne -> Icon(
+            imageVector = Icons.Rounded.RepeatOne,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+        )
+        PlayerStatusHintIcon.Repeat -> Icon(
+            imageVector = Icons.Rounded.Repeat,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+        )
+        PlayerStatusHintIcon.DecoderSoftware,
+        PlayerStatusHintIcon.DecoderHardware,
+        -> Box(
+            modifier = Modifier
+                .border(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = 0.85f),
+                    shape = ContinuousRoundedCornerShape(4.5.dp),
+                )
+                .padding(horizontal = 4.dp, vertical = 1.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (icon == PlayerStatusHintIcon.DecoderSoftware) "SW" else "HW",
+                color = Color.White,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        PlayerStatusHintIcon.Mirror -> Icon(
+            imageVector = Icons.Rounded.Flip,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+        )
+        PlayerStatusHintIcon.Orientation -> Icon(
+            imageVector = Icons.Rounded.ScreenRotation,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+        )
+        PlayerStatusHintIcon.SleepTimer -> Icon(
+            imageVector = Icons.Rounded.Bedtime,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 

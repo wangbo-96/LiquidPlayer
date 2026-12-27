@@ -20,7 +20,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -36,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -417,16 +417,21 @@ fun Modifier.liquidGlass(
                 center = center,
                 radius = radius.coerceAtLeast(1f),
             )
-            val haloCorner = CornerRadius(
-                (min(haloW, haloH) * 0.5f).coerceAtLeast(12f),
-                (min(haloW, haloH) * 0.5f).coerceAtLeast(12f),
-            )
+            val haloCorner = (min(haloW, haloH) * 0.5f).coerceAtLeast(12f)
+            val haloPath = Path().also { path ->
+                buildIosContinuousRoundedRectPath(
+                    outPath = path,
+                    left = -spreadPx,
+                    top = -spreadPx,
+                    right = -spreadPx + haloW,
+                    bottom = -spreadPx + haloH,
+                    topLeftRadius = haloCorner,
+                )
+            }
             onDrawBehind {
-                drawRoundRect(
+                drawPath(
+                    path = haloPath,
                     brush = haloBrush,
-                    topLeft = Offset(-spreadPx, -spreadPx),
-                    size = Size(haloW, haloH),
-                    cornerRadius = haloCorner,
                 )
             }
         }
@@ -906,6 +911,28 @@ fun Modifier.liquidProximityRimGlow(
 }
 
 /**
+ * 全局统一的按钮与控件弹性动画参数（对齐锚定菜单 `1.074x` 干脆微弹手感）：
+ * - 几何/缩放类属性统一使用低阻尼弹簧，产生一次清晰的自然过冲与柔和余振；
+ * - 颜色与透明度类属性使用无过冲平滑曲线，避免 `alpha` 截断或闪烁。
+ */
+object LiquidMotionSpecs {
+    /** 按钮按压回弹、状态弹跳与触发缩放的默认弹簧（对齐锚定菜单弹性节奏）。 */
+    val ButtonElasticSpring = spring<Float>(dampingRatio = 0.56f, stiffness = 500f)
+
+    /** 勾选框、单选圆点、图标切换等小尺寸状态变化的弹性弹簧。 */
+    val ButtonBounceSpring = spring<Float>(dampingRatio = 0.58f, stiffness = 480f)
+
+    /** 开关滑块、搜索球形变等位移/形态切换的柔和回弹弹簧。 */
+    val ButtonSwitchGlideSpring = spring<Float>(dampingRatio = 0.62f, stiffness = 420f)
+
+    /** 按钮禁用/按压高亮等透明度过渡曲线（平滑无过冲）。 */
+    val ButtonSmoothFadeSpec = tween<Float>(durationMillis = 150)
+
+    /** 按钮文字/图标颜色状态切换曲线（平滑无过冲）。 */
+    val ButtonStateColorSpec = tween<Color>(durationMillis = 180)
+}
+
+/**
  * iOS 26 流体凝胶触控反馈与玻璃底焦散溢光修饰符（`01:50-01:56`、`07:28`）：
  * - 非消费式 `PointerEventPass.Initial` 追踪按下原点与实时位移，绝不拦截点击或滚动事件；
  * - **玻璃底焦散光池（Under-Glass Caustic Spill）**：在玻璃下方未裁剪阴影区（`+4dp` Y 偏移、外扩 `14dp`）投射柔和冰青白透光焦散光斑；
@@ -958,7 +985,7 @@ fun Modifier.liquidTouchFeedback(
         }
     }
 
-    val elasticSpring = spring<Float>(dampingRatio = 0.55f, stiffness = 520f)
+    val elasticSpring = LiquidMotionSpecs.ButtonElasticSpring
     val scaleX by animateFloatAsState(
         targetValue = targetScaleX,
         animationSpec = if (a11y.reduceMotion) tween(0) else elasticSpring,
@@ -1008,9 +1035,8 @@ fun Modifier.liquidTouchFeedback(
             }
         }
         .drawBehind {
-            // 玻璃底透光焦散溢光（01:51 / 07:28）：绘制在裁剪与玻璃层下方，照亮底部接触阴影区
+            // 玻璃底透光焦散溢光（01:51 / 07:28）：取消硬路径裁剪，改用无边界椭圆多节点高斯羽化，彻底消除外圈截止环
             if (glowAlpha > 0.01f && size.width > 2f && size.height > 2f) {
-                val spreadPx = 14.dp.toPx()
                 val dropYPx = 4.dp.toPx()
                 val focusX = if (touchOffset != Offset.Unspecified) {
                     touchOffset.x.coerceIn(0f, size.width)
@@ -1018,22 +1044,25 @@ fun Modifier.liquidTouchFeedback(
                     size.width * 0.5f
                 }
                 val causticCenter = Offset(focusX + tx * 0.6f, size.height * 0.62f + dropYPx + ty * 0.6f)
-                val causticW = size.width + spreadPx * 2f
-                val causticH = size.height + spreadPx * 2f
-                val causticRadius = max(causticW, causticH) * 0.58f
-                val corner = min(causticW, causticH) * 0.5f
-                drawRoundRect(
-                    brush = Brush.radialGradient(
-                        0.0f to Color(0xFFEAF7FF).copy(alpha = 0.36f * glowAlpha),
-                        0.50f to Color(0xFFB8E4FF).copy(alpha = 0.16f * glowAlpha),
-                        1.0f to Color.Transparent,
+                val radiusY = max(size.height * 0.5f + 22.dp.toPx(), 42.dp.toPx())
+                val radiusX = max(radiusY, min(size.width * 0.46f + 24.dp.toPx(), 136.dp.toPx()))
+                val scaleXFactor = (radiusX / radiusY).coerceAtLeast(1f)
+                scale(scaleX = scaleXFactor, scaleY = 1f, pivot = causticCenter) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.00f to Color(0xFFEAF7FF).copy(alpha = 0.30f * glowAlpha),
+                            0.24f to Color(0xFFD5F0FF).copy(alpha = 0.22f * glowAlpha),
+                            0.48f to Color(0xFFB8E4FF).copy(alpha = 0.11f * glowAlpha),
+                            0.70f to Color(0xFFB8E4FF).copy(alpha = 0.04f * glowAlpha),
+                            0.88f to Color(0xFFB8E4FF).copy(alpha = 0.008f * glowAlpha),
+                            1.00f to Color.Transparent,
+                            center = causticCenter,
+                            radius = radiusY,
+                        ),
+                        radius = radiusY,
                         center = causticCenter,
-                        radius = causticRadius.coerceAtLeast(1f),
-                    ),
-                    topLeft = Offset(-spreadPx + tx * 0.5f, -spreadPx + dropYPx + ty * 0.5f),
-                    size = Size(causticW, causticH),
-                    cornerRadius = CornerRadius(corner, corner),
-                )
+                    )
+                }
             }
         }
         .graphicsLayer {
@@ -1165,15 +1194,23 @@ private fun DrawScope.drawTintedCrystalSurface(
         val domeBottom = (domeTop + domeHeight).coerceAtMost(h)
         if (domeBottom > domeTop && w > domeInsetX * 2f) {
             val radius = min(domeHeight * 0.5f, 8f * density)
-            drawRoundRect(
+            val domePath = Path().also { path ->
+                buildIosContinuousRoundedRectPath(
+                    outPath = path,
+                    left = domeInsetX,
+                    top = domeTop,
+                    right = w - domeInsetX,
+                    bottom = domeBottom,
+                    topLeftRadius = radius,
+                )
+            }
+            drawPath(
+                path = domePath,
                 brush = Brush.verticalGradient(
                     colors = listOf(Color.White.copy(alpha = 0.26f * s), Color.Transparent),
                     startY = domeTop,
                     endY = domeBottom,
                 ),
-                topLeft = Offset(domeInsetX, domeTop),
-                size = Size(w - domeInsetX * 2f, domeBottom - domeTop),
-                cornerRadius = CornerRadius(radius, radius),
             )
         }
     }
@@ -1196,9 +1233,7 @@ private class CrystalSurfaceDrawData(
     val tintOverlay: Color,
     val spotBrush: Brush,
     val domeBrush: Brush?,
-    val domeTopLeft: Offset,
-    val domeSize: Size,
-    val domeCorner: CornerRadius,
+    val domePath: Path?,
 )
 
 private fun buildCrystalSurfaceDrawData(
@@ -1233,9 +1268,7 @@ private fun buildCrystalSurfaceDrawData(
     )
 
     var domeBrush: Brush? = null
-    var domeTopLeft = Offset.Zero
-    var domeSize = Size.Zero
-    var domeCorner = CornerRadius.Zero
+    var domePath: Path? = null
 
     if (spec.drawDomeGloss) {
         val domeHeight = min(height * 0.20f, 12f * density)
@@ -1253,9 +1286,16 @@ private fun buildCrystalSurfaceDrawData(
                 startY = domeTop,
                 endY = domeBottom,
             )
-            domeTopLeft = Offset(domeInsetX, domeTop)
-            domeSize = Size(width - domeInsetX * 2f, domeBottom - domeTop)
-            domeCorner = CornerRadius(radius, radius)
+            domePath = Path().also { path ->
+                buildIosContinuousRoundedRectPath(
+                    outPath = path,
+                    left = domeInsetX,
+                    top = domeTop,
+                    right = width - domeInsetX,
+                    bottom = domeBottom,
+                    topLeftRadius = radius,
+                )
+            }
         }
     }
 
@@ -1265,9 +1305,7 @@ private fun buildCrystalSurfaceDrawData(
         tintOverlay = spec.tintOverlay,
         spotBrush = spotBrush,
         domeBrush = domeBrush,
-        domeTopLeft = domeTopLeft,
-        domeSize = domeSize,
-        domeCorner = domeCorner,
+        domePath = domePath,
     )
 }
 
@@ -1281,12 +1319,11 @@ private fun DrawScope.drawCrystalSurface(data: CrystalSurfaceDrawData) {
     }
     drawRect(brush = data.spotBrush)
     val domeBrush = data.domeBrush
-    if (domeBrush != null) {
-        drawRoundRect(
+    val domePath = data.domePath
+    if (domeBrush != null && domePath != null) {
+        drawPath(
+            path = domePath,
             brush = domeBrush,
-            topLeft = data.domeTopLeft,
-            size = data.domeSize,
-            cornerRadius = data.domeCorner,
         )
     }
 }

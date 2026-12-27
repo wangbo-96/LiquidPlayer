@@ -262,6 +262,8 @@ class VaultAuthManager(
     /**
      * 唤起系统指纹/面容识别弹窗；若设备未录入生物特征、被锁定或用户点击回退按钮，
      * 通过 [BiometricAuthResult.FallbackToPin] 通知界面无缝切换回 PIN 码输入。
+     *
+     * @return 成功拉起生物识别弹窗时返回取消回调，供宿主退出保险箱或销毁时主动关闭弹窗；未拉起时返回 null。
      */
     fun authenticateWithBiometric(
         activity: FragmentActivity,
@@ -269,7 +271,7 @@ class VaultAuthManager(
         subtitle: String? = null,
         negativeButtonText: String,
         onResult: (BiometricAuthResult) -> Unit,
-    ) {
+    ): (() -> Unit)? {
         val availability = checkBiometricAvailability()
         if (availability != BiometricAvailability.AVAILABLE) {
             val reason = if (availability == BiometricAvailability.NOT_ENROLLED) {
@@ -278,7 +280,7 @@ class VaultAuthManager(
                 "当前设备不支持生物识别，已切换至 PIN 码解锁"
             }
             onResult(BiometricAuthResult.FallbackToPin(reason))
-            return
+            return null
         }
 
         val executor = ContextCompat.getMainExecutor(activity)
@@ -324,11 +326,16 @@ class VaultAuthManager(
             promptBuilder.setSubtitle(subtitle)
         }
 
-        try {
+        return try {
             val biometricPrompt = BiometricPrompt(activity, executor, callback)
             biometricPrompt.authenticate(promptBuilder.build())
+            val cancelAuth: () -> Unit = {
+                runCatching { biometricPrompt.cancelAuthentication() }
+            }
+            cancelAuth
         } catch (error: Exception) {
             onResult(BiometricAuthResult.FallbackToPin(error.message))
+            null
         }
     }
 

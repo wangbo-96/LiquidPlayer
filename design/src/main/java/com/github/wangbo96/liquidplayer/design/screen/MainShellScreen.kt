@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.wangbo96.liquidplayer.design.components.LiquidModalHost
 import com.github.wangbo96.liquidplayer.design.components.LiquidModalHostState
+import com.github.wangbo96.liquidplayer.design.components.LiquidModalRequest
 import com.github.wangbo96.liquidplayer.design.components.LiquidSplitFloatingBottomBar
 import com.github.wangbo96.liquidplayer.design.components.LiquidToastHost
 import com.github.wangbo96.liquidplayer.design.components.LiquidToastHostState
@@ -89,10 +90,16 @@ fun MainShellScreen(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val isWideScreen = configuration.screenWidthDp >= 600
+    val reduceMotion = LocalLiquidAccessibility.current.reduceMotion
+    val bottomBarExitDurationMs = if (reduceMotion) 120 else 140
     val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
     val minClearance = if (isWideScreen) 24.dp else MainBottomNavBarClearance
     var measuredBottomAreaDp by remember(isWideScreen) { mutableStateOf(minClearance) }
+    var hasBottomSheetEntry by remember { mutableStateOf(false) }
     val chromeOpticalState = remember { ChromeOpticalState() }
+
+    val hasBottomSheetInStack = modalHostState.modals.any { it is LiquidModalRequest.BottomSheet }
+    val effectiveShowBottomBar = showBottomBar && !hasBottomSheetInStack && !hasBottomSheetEntry
 
     // 切换至【设置】纯净分组画布时重置/柔化顶底海报光学采样，避免残留媒体库海报染色投影
     LaunchedEffect(currentTab) {
@@ -124,6 +131,10 @@ fun MainShellScreen(
                 LiquidModalHost(
                     hostState = modalHostState,
                     backdrop = contentBackdrop,
+                    bottomSheetEnterDelayMs = if (showBottomBar) bottomBarExitDurationMs else 0,
+                    onBottomSheetVisibilityChange = { visible ->
+                        hasBottomSheetEntry = visible
+                    },
                 )
             },
         ) {
@@ -137,7 +148,7 @@ fun MainShellScreen(
                 searchQuery = searchQuery,
                 onSearchActiveChange = onSearchActiveChange,
                 onSearchQueryChange = onSearchQueryChange,
-                showBottomBar = showBottomBar,
+                showBottomBar = effectiveShowBottomBar,
                 hasActiveModal = modalHostState.currentModal != null,
                 videoTab = videoTab,
                 settingsTab = settingsTab,

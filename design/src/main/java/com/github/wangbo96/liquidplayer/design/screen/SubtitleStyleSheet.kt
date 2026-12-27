@@ -367,25 +367,33 @@ fun SubtitleStyleSheet(
             .padding(14.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .widthIn(max = 540.dp)
-                .fillMaxWidth()
-                .liquidGlass(
-                    shape = sheetShape,
-                    backdrop = backdrop,
-                    spec = LiquidGlassSpecs.Modal,
-                    forceDarkGlass = true,
-                    variant = LiquidGlassVariant.RegularThick,
-                )
-                .clip(sheetShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .fillMaxWidth(),
         ) {
+            // 独立背景玻璃层：避免 DrawBackdropNode 内部 clip 裁掉面板内按钮焦散溢光
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .liquidGlass(
+                        shape = sheetShape,
+                        backdrop = backdrop,
+                        spec = LiquidGlassSpecs.Modal,
+                        forceDarkGlass = true,
+                        variant = LiquidGlassVariant.RegularThick,
+                    ),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+            ) {
             // 顶部标题栏
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -687,6 +695,7 @@ fun SubtitleStyleSheet(
                 )
             }
         }
+        }
 
         // 未保存修改拦截提示弹层（独立 RegularThick 浮层，无二次嵌套折射）
         if (showUnsavedGuard) {
@@ -701,26 +710,34 @@ fun SubtitleStyleSheet(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(
+                Box(
                     modifier = Modifier
                         .padding(24.dp)
                         .widthIn(max = 380.dp)
-                        .fillMaxWidth()
-                        .liquidGlass(
-                            shape = guardShape,
-                            backdrop = backdrop,
-                            spec = LiquidGlassSpecs.Modal,
-                            forceDarkGlass = true,
-                            variant = LiquidGlassVariant.RegularThick,
-                        )
-                        .clip(guardShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        )
-                        .padding(22.dp),
+                        .fillMaxWidth(),
                 ) {
+                    // 独立背景玻璃层：避免 DrawBackdropNode 内部 clip 裁掉确认弹窗内按钮焦散溢光
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .liquidGlass(
+                                shape = guardShape,
+                                backdrop = backdrop,
+                                spec = LiquidGlassSpecs.Modal,
+                                forceDarkGlass = true,
+                                variant = LiquidGlassVariant.RegularThick,
+                            ),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            )
+                            .padding(22.dp),
+                    ) {
                     Text(
                         text = liquidText("放弃未保存的字幕修改？", "Discard Unsaved Changes?"),
                         color = Color.White,
@@ -770,6 +787,7 @@ fun SubtitleStyleSheet(
                             backdrop = backdrop,
                         )
                     }
+                }
                 }
             }
         }

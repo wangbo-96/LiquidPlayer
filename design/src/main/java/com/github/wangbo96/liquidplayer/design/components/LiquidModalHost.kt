@@ -430,6 +430,7 @@ fun rememberLiquidModalHostState(): LiquidModalHostState = remember { LiquidModa
 private class ModalEntryState(
     val modal: LiquidModalRequest,
     val transitionState: MutableTransitionState<Boolean>,
+    val enterDelayMs: Int = 0,
 )
 
 private const val BOTTOM_SHEET_ENTER_DURATION_MS = 340
@@ -447,6 +448,8 @@ fun LiquidModalHost(
     hostState: LiquidModalHostState = LocalLiquidModalHostState.current,
     modifier: Modifier = Modifier,
     backdrop: Backdrop = LocalContentBackdrop.current,
+    bottomSheetEnterDelayMs: Int = 0,
+    onBottomSheetVisibilityChange: ((Boolean) -> Unit)? = null,
 ) {
     val activeModal = hostState.currentModal
     val activeModals = hostState.modals
@@ -468,12 +471,16 @@ fun LiquidModalHost(
     activeModals.forEach { modal ->
         val existing = entries.firstOrNull { it.modal.id == modal.id }
         if (existing == null) {
+            val isFirstBottomSheet = modal is LiquidModalRequest.BottomSheet &&
+                entries.none { it.modal is LiquidModalRequest.BottomSheet }
+            val enterDelay = if (isFirstBottomSheet) bottomSheetEnterDelayMs.coerceAtLeast(0) else 0
             entries.add(
                 ModalEntryState(
                     modal = modal,
                     transitionState = MutableTransitionState(false).apply {
                         targetState = true
                     },
+                    enterDelayMs = enterDelay,
                 )
             )
         } else if (!existing.transitionState.targetState) {
@@ -494,6 +501,17 @@ fun LiquidModalHost(
         if (finishedIds.isNotEmpty()) {
             val finishedSet = finishedIds.toSet()
             entries.removeAll { it.modal.id in finishedSet }
+        }
+    }
+
+    val hasBottomSheetEntry = entries.any { it.modal is LiquidModalRequest.BottomSheet }
+    val currentOnBottomSheetVisibilityChange by rememberUpdatedState(onBottomSheetVisibilityChange)
+    LaunchedEffect(hasBottomSheetEntry) {
+        currentOnBottomSheetVisibilityChange?.invoke(hasBottomSheetEntry)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            currentOnBottomSheetVisibilityChange?.invoke(false)
         }
     }
 
@@ -539,16 +557,18 @@ fun LiquidModalHost(
             key(modal.id) {
                 val isCustom = modal is LiquidModalRequest.Custom
                 val isBottomSheet = modal is LiquidModalRequest.BottomSheet
-                // 固定 rememberLayerBackdrop 槽位：仅随同一 modal.id 恒定的 usesRealtimeBackdrop/isCustom 决定，
+                // 固定 rememberLayerBackdrop 槽位：仅随同一 modal.id 恒定的 usesRealtimeBackdrop/isCustom/isBottomSheet 决定，
                 // 避免在弹窗退场与新弹窗同帧入栈导致 hasUpperModal 由 false 变为 true 时触发 Compose 槽位错位崩溃。
-                val needScrimBackdrop = usesRealtimeBackdrop && !isCustom
+                // BottomSheet 与悬浮锚定菜单一样不将全屏暗色 scrim 合成进自身 backdrop，确保底部弹出菜单保持清澈通透。
+                val needScrimBackdrop = usesRealtimeBackdrop && !isCustom && !isBottomSheet
                 val layerScrimBackdrop = if (needScrimBackdrop) rememberLayerBackdrop() else null
                 val lowerModalBackdrop = if (usesRealtimeBackdrop) rememberLayerBackdrop() else null
 
+                val enterDelayMs = entry.enterDelayMs
                 val scrimEnter = when {
                     isCustom -> EnterTransition.None
-                    a11y.reduceMotion -> fadeIn(animationSpec = tween(110))
-                    isBottomSheet -> fadeIn(animationSpec = tween(200))
+                    a11y.reduceMotion -> fadeIn(animationSpec = tween(110, delayMillis = enterDelayMs))
+                    isBottomSheet -> fadeIn(animationSpec = tween(200, delayMillis = enterDelayMs))
                     else -> fadeIn(animationSpec = tween(180))
                 }
                 val scrimExit = when {
@@ -560,10 +580,11 @@ fun LiquidModalHost(
 
                 val panelEnter = when {
                     isCustom -> EnterTransition.None
-                    a11y.reduceMotion -> fadeIn(animationSpec = tween(110))
+                    a11y.reduceMotion -> fadeIn(animationSpec = tween(110, delayMillis = enterDelayMs))
                     isBottomSheet -> slideInVertically(
                         animationSpec = tween(
                             durationMillis = BOTTOM_SHEET_ENTER_DURATION_MS,
+                            delayMillis = enterDelayMs,
                             easing = BottomSheetEnterEasing,
                         ),
                         initialOffsetY = { it },
@@ -785,19 +806,25 @@ fun LiquidModalGlassPanel(
     contentModifier: Modifier = Modifier,
     content: @Composable ColumnScope.(surfaceBackdrop: Backdrop) -> Unit,
 ) {
-    Column(
-        modifier = modifier
-            .liquidGlass(
-                shape = shape,
-                backdrop = backdrop,
-                spec = spec,
-                forceDarkGlass = forceDarkGlass,
-                variant = LiquidGlassVariant.RegularThick,
-            )
-            .clip(shape)
-            .then(contentModifier),
+    Box(
+        modifier = modifier,
+        propagateMinConstraints = true,
     ) {
-        content(backdrop)
+        // 独立背景玻璃层：避免 DrawBackdropNode 内部 layoutLayerBlock(clip = true) 裁掉弹窗内操作按钮的焦散溢光
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .liquidGlass(
+                    shape = shape,
+                    backdrop = backdrop,
+                    spec = spec,
+                    forceDarkGlass = forceDarkGlass,
+                    variant = LiquidGlassVariant.RegularThick,
+                ),
+        )
+        Column(modifier = contentModifier) {
+            content(backdrop)
+        }
     }
 }
 

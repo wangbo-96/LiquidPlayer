@@ -320,7 +320,26 @@ sealed interface PlayerGestureHintUi {
     data class ZoomScale(val scale: Float) : PlayerGestureHintUi
 
     @Immutable
+    data class StatusNotice(
+        val icon: PlayerStatusHintIcon,
+        val text: String,
+    ) : PlayerGestureHintUi
+
+    @Immutable
     data class Message(val text: String) : PlayerGestureHintUi
+}
+
+/**
+ * 播放页顶部 `Clear` 状态提示胶囊使用的语义图标枚举（与手势提示共享统一光学显影样式）。
+ */
+enum class PlayerStatusHintIcon {
+    RepeatOne,
+    Repeat,
+    DecoderSoftware,
+    DecoderHardware,
+    Mirror,
+    Orientation,
+    SleepTimer,
 }
 
 /**

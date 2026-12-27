@@ -3,9 +3,7 @@ package com.github.wangbo96.liquidplayer.design.glass
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.runtime.Immutable
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Outline
@@ -18,6 +16,7 @@ import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.tan
 
 /**
  * Apple iOS 连续曲率圆角（`CALayerCornerCurve.continuous` / SwiftUI `RoundedRectangle(style: .continuous)`）
@@ -62,21 +61,6 @@ class ContinuousRoundedCornerShape(
         val tr = if (layoutDirection == LayoutDirection.Ltr) topEnd else topStart
         val br = if (layoutDirection == LayoutDirection.Ltr) bottomEnd else bottomStart
         val bl = if (layoutDirection == LayoutDirection.Ltr) bottomStart else bottomEnd
-
-        // 正圆与全胶囊不存在贝塞尔过渡段，直接返回硬件圆角快路径
-        val halfMin = min(size.width, size.height) * 0.5f
-        if (tl >= halfMin - 0.01f &&
-            tr >= halfMin - 0.01f &&
-            br >= halfMin - 0.01f &&
-            bl >= halfMin - 0.01f
-        ) {
-            return Outline.Rounded(
-                RoundRect(
-                    rect = size.toRect(),
-                    cornerRadius = CornerRadius(halfMin, halfMin),
-                )
-            )
-        }
 
         val path = Path()
         buildIosContinuousRoundedRectPath(
@@ -253,7 +237,44 @@ private fun solveG2CornerGeometry(radius: Float, edgeBudget: Float): G2CornerGeo
 }
 
 /**
+ * 使用三次贝塞尔曲线（`k = 4/3 * tan(sweep / 4)`）逼近圆心位于 ([cx], [cy])、半径为 [r] 的顺时针圆弧段。
+ * 保证与 [outPath] 当前点精确衔接，且切线方向严格连续。
+ */
+private fun appendCubicArc(
+    outPath: Path,
+    cx: Float,
+    cy: Float,
+    r: Float,
+    startAngleDeg: Float,
+    sweepAngleDeg: Float,
+) {
+    if (sweepAngleDeg <= 0.01f || r <= 0.001f) return
+    val startRad = startAngleDeg * (PI / 180.0)
+    val sweepRad = sweepAngleDeg * (PI / 180.0)
+    val endRad = startRad + sweepRad
+    val k = ((4.0 / 3.0) * tan(sweepRad * 0.25)).toFloat()
+
+    val cos0 = cos(startRad).toFloat()
+    val sin0 = sin(startRad).toFloat()
+    val cos1 = cos(endRad).toFloat()
+    val sin1 = sin(endRad).toFloat()
+
+    val x0 = cx + r * cos0
+    val y0 = cy + r * sin0
+    val x1 = cx + r * cos1
+    val y1 = cy + r * sin1
+
+    val cp1x = x0 - k * r * sin0
+    val cp1y = y0 + k * r * cos0
+    val cp2x = x1 + k * r * sin1
+    val cp2y = y1 - k * r * cos1
+
+    outPath.cubicTo(cp1x, cp1y, cp2x, cp2y, x1, y1)
+}
+
+/**
  * 按 Apple iOS 连续曲率（G2）几何规范构建闭合且顺时针绕行的圆角矩形路径。
+ * 所有圆角过渡段与残余圆弧段均使用三次贝塞尔曲线（`cubicTo`）绘制。
  */
 fun buildIosContinuousRoundedRectPath(
     outPath: Path,
@@ -319,14 +340,14 @@ fun buildIosContinuousRoundedRectPath(
             )
         }
         val sweep = (90f - 2f * tr.alphaDeg).coerceAtLeast(0f)
-        if (sweep > 0.01f) {
-            outPath.arcTo(
-                rect = Rect(right - 2f * tr.r, top, right, top + 2f * tr.r),
-                startAngleDegrees = -90f + tr.alphaDeg,
-                sweepAngleDegrees = sweep,
-                forceMoveTo = false,
-            )
-        }
+        appendCubicArc(
+            outPath = outPath,
+            cx = right - tr.r,
+            cy = top + tr.r,
+            r = tr.r,
+            startAngleDeg = -90f + tr.alphaDeg,
+            sweepAngleDeg = sweep,
+        )
         if (tr.hasBezierTransition) {
             outPath.cubicTo(
                 right, top + tr.p2,
@@ -347,14 +368,14 @@ fun buildIosContinuousRoundedRectPath(
             )
         }
         val sweep = (90f - 2f * br.alphaDeg).coerceAtLeast(0f)
-        if (sweep > 0.01f) {
-            outPath.arcTo(
-                rect = Rect(right - 2f * br.r, bottom - 2f * br.r, right, bottom),
-                startAngleDegrees = br.alphaDeg,
-                sweepAngleDegrees = sweep,
-                forceMoveTo = false,
-            )
-        }
+        appendCubicArc(
+            outPath = outPath,
+            cx = right - br.r,
+            cy = bottom - br.r,
+            r = br.r,
+            startAngleDeg = br.alphaDeg,
+            sweepAngleDeg = sweep,
+        )
         if (br.hasBezierTransition) {
             outPath.cubicTo(
                 right - br.p2, bottom,
@@ -375,14 +396,14 @@ fun buildIosContinuousRoundedRectPath(
             )
         }
         val sweep = (90f - 2f * bl.alphaDeg).coerceAtLeast(0f)
-        if (sweep > 0.01f) {
-            outPath.arcTo(
-                rect = Rect(left, bottom - 2f * bl.r, left + 2f * bl.r, bottom),
-                startAngleDegrees = 90f + bl.alphaDeg,
-                sweepAngleDegrees = sweep,
-                forceMoveTo = false,
-            )
-        }
+        appendCubicArc(
+            outPath = outPath,
+            cx = left + bl.r,
+            cy = bottom - bl.r,
+            r = bl.r,
+            startAngleDeg = 90f + bl.alphaDeg,
+            sweepAngleDeg = sweep,
+        )
         if (bl.hasBezierTransition) {
             outPath.cubicTo(
                 left, bottom - bl.p2,
@@ -403,14 +424,14 @@ fun buildIosContinuousRoundedRectPath(
             )
         }
         val sweep = (90f - 2f * tl.alphaDeg).coerceAtLeast(0f)
-        if (sweep > 0.01f) {
-            outPath.arcTo(
-                rect = Rect(left, top, left + 2f * tl.r, top + 2f * tl.r),
-                startAngleDegrees = 180f + tl.alphaDeg,
-                sweepAngleDegrees = sweep,
-                forceMoveTo = false,
-            )
-        }
+        appendCubicArc(
+            outPath = outPath,
+            cx = left + tl.r,
+            cy = top + tl.r,
+            r = tl.r,
+            startAngleDeg = 180f + tl.alphaDeg,
+            sweepAngleDeg = sweep,
+        )
         if (tl.hasBezierTransition) {
             outPath.cubicTo(
                 left + tl.p2, top,

@@ -114,6 +114,7 @@ import com.github.wangbo96.liquidplayer.design.glass.GlassRenderTier
 import com.github.wangbo96.liquidplayer.design.glass.LiquidDropletTrack
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassSpecs
 import com.github.wangbo96.liquidplayer.design.glass.LiquidGlassVariant
+import com.github.wangbo96.liquidplayer.design.glass.LiquidMotionSpecs
 import com.github.wangbo96.liquidplayer.design.glass.LocalChromeOpticalState
 import com.github.wangbo96.liquidplayer.design.glass.liquidGlass
 import com.github.wangbo96.liquidplayer.design.glass.liquidTouchFeedback
@@ -252,7 +253,7 @@ fun LiquidSplitFloatingBottomBar(
         animationSpec = if (a11y.reduceMotion) {
             tween(durationMillis = 150)
         } else {
-            spring(dampingRatio = 0.76f, stiffness = 430f)
+            LiquidMotionSpecs.ButtonSwitchGlideSpring
         },
         label = "split_bottom_metaball_morph",
     )
@@ -261,17 +262,23 @@ fun LiquidSplitFloatingBottomBar(
         animationSpec = if (a11y.reduceMotion) {
             tween(durationMillis = 150)
         } else {
-            spring(dampingRatio = 0.80f, stiffness = 430f)
+            LiquidMotionSpecs.ButtonSwitchGlideSpring
         },
         label = "split_bottom_search_hide_morph",
     )
 
+    // 仅在由非搜索态主动切入搜索态时请求焦点；
+    // 关闭底部弹出菜单等导致底栏重新挂载（初始即为搜索态）时，不再自动将焦点放回搜索输入框。
+    var previousSearchActive by remember { mutableStateOf(isSearchActive) }
     LaunchedEffect(isSearchActive) {
         if (isSearchActive) {
-            runCatching { searchFocusRequester.requestFocus() }
+            if (!previousSearchActive) {
+                runCatching { searchFocusRequester.requestFocus() }
+            }
         } else {
             focusManager.clearFocus()
         }
+        previousSearchActive = isSearchActive
     }
 
     BackHandler(enabled = isSearchActive) {
@@ -329,6 +336,9 @@ fun LiquidSplitFloatingBottomBar(
             val totalWidthPx = with(density) { totalWidthDp.toPx() }.coerceAtLeast(1f)
             val m = searchMorph.coerceIn(0f, 1f)
             val h = searchHideMorph.coerceIn(0f, 1f)
+            // 保留弹簧越过 0f / 1f 的过冲分量驱动果冻形变（透明度与光学显影仍使用安全裁剪后的 m / h）
+            val mOvershoot = if (a11y.reduceMotion) 0f else (searchMorph - m).coerceIn(-0.18f, 0.18f)
+            val hOvershoot = if (a11y.reduceMotion) 0f else (searchHideMorph - h).coerceIn(-0.18f, 0.18f)
 
             val splitMainWidthDp = (totalWidthDp - BottomSearchOrbSize - BottomSplitGap).coerceAtLeast(120.dp)
             val restMainWidthDp = lerpDp(splitMainWidthDp, totalWidthDp, h)
@@ -337,6 +347,12 @@ fun LiquidSplitFloatingBottomBar(
             val curMainWidthDp = restMainWidthDp * (1f - 0.42f * mainShrink)
             val mainOpticalReveal = (1f - ((m - 0.24f) / 0.56f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
             val mainItemsAlpha = (1f - m * 2.15f).coerceIn(0f, 1f)
+            val mainBarJellyScaleX = if (a11y.reduceMotion) 1f else {
+                (1f - mOvershoot * 0.25f + hOvershoot * 0.28f).coerceIn(0.90f, 1.08f)
+            }
+            val mainBarJellyScaleY = if (a11y.reduceMotion) 1f else {
+                (1f - mOvershoot * 0.42f + hOvershoot * 0.45f).coerceIn(0.90f, 1.08f)
+            }
 
             // 搜索玻璃球作为同一个持久节点连续向左拉伸：从右侧 56dp 正圆跨越 10dp 缝隙吞并至全宽搜索输入舱；
             // 进入设置页时原地缩小并光学淡出收起
@@ -349,10 +365,16 @@ fun LiquidSplitFloatingBottomBar(
             val curSearchWidthDp = (curSearchRightDp - curSearchLeftDp).coerceAtLeast(BottomSearchOrbSize)
             val curSearchHeightDp = 56.dp - 2.dp * m
             val searchOrbReveal = (1f - (1f - m) * h * 1.45f).coerceIn(0f, 1f)
-            val searchOrbScale = if (a11y.reduceMotion) {
+            val searchOrbBaseScale = if (a11y.reduceMotion) {
                 1f
             } else {
-                1f - (1f - m) * h * 0.45f
+                (1f - (1f - m) * h * 0.45f - hOvershoot * 0.45f).coerceIn(0.45f, 1.12f)
+            }
+            val searchOrbScaleX = if (a11y.reduceMotion) 1f else {
+                (searchOrbBaseScale * (1f + mOvershoot * 0.45f)).coerceIn(0.45f, 1.12f)
+            }
+            val searchOrbScaleY = if (a11y.reduceMotion) 1f else {
+                (searchOrbBaseScale * (1f + mOvershoot * 0.78f)).coerceIn(0.45f, 1.12f)
             }
 
             // 2a. 左侧四槽主导航胶囊（独立兄弟毛玻璃背景层 + 上层无裁剪 78dp 越界晶莹水滴轨道；激活期提升 zIndex 跨越 10dp 间隙不被右侧搜索球遮挡）
@@ -372,7 +394,11 @@ fun LiquidSplitFloatingBottomBar(
                         .width(curMainWidthDp)
                         .height(BottomNavBarHeight)
                         .align(Alignment.CenterStart)
-                        .zIndex(mainBarZIndex),
+                        .zIndex(mainBarZIndex)
+                        .graphicsLayer {
+                            scaleX = mainBarJellyScaleX
+                            scaleY = mainBarJellyScaleY
+                        },
                 ) {
                     SiblingFrostedNavBarBackground(
                         shape = barShape,
@@ -501,8 +527,8 @@ fun LiquidSplitFloatingBottomBar(
                         .width(curSearchWidthDp)
                         .height(curSearchHeightDp)
                         .graphicsLayer {
-                            scaleX = searchOrbScale
-                            scaleY = searchOrbScale
+                            scaleX = searchOrbScaleX
+                            scaleY = searchOrbScaleY
                         }
                         .liquidTouchFeedback(
                             enabled = isCollapsedOrb,
@@ -619,7 +645,9 @@ fun LiquidSplitFloatingBottomBar(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .graphicsLayer {
-                            val s = if (a11y.reduceMotion) 1f else (0.62f + 0.38f * closeReveal)
+                            val s = if (a11y.reduceMotion) 1f else {
+                                (0.62f + 0.38f * closeReveal + mOvershoot * 0.90f).coerceIn(0.50f, 1.14f)
+                            }
                             scaleX = s
                             scaleY = s
                         },
@@ -1185,24 +1213,30 @@ fun BackgroundAudioMiniBar(
     val shape = remember { ContinuousRoundedCornerShape(24.dp) }
     val thumbShape = remember { ContinuousRoundedCornerShape(12.dp) }
 
-    Column(
-        modifier = modifier
-            .liquidGlass(
-                shape = shape,
-                backdrop = backdrop,
-                variant = LiquidGlassVariant.RegularThin,
-                contentOverlapFraction = bottomOptical?.contentOverlapFraction ?: 0f,
-                ambientShadowTint = bottomOptical?.ambientShadowTint ?: Color.Unspecified,
-                backdropLuminance = bottomOptical?.backdropLuminance ?: Float.NaN,
-            )
-            .clip(shape)
-            .clickable(
-                role = Role.Button,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
-    ) {
+    Box(modifier = modifier) {
+        // 独立背景玻璃层：避免 DrawBackdropNode 内部 clip 裁掉右侧播放/关闭按钮焦散溢光
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .liquidGlass(
+                    shape = shape,
+                    backdrop = backdrop,
+                    variant = LiquidGlassVariant.RegularThin,
+                    contentOverlapFraction = bottomOptical?.contentOverlapFraction ?: 0f,
+                    ambientShadowTint = bottomOptical?.ambientShadowTint ?: Color.Unspecified,
+                    backdropLuminance = bottomOptical?.backdropLuminance ?: Float.NaN,
+                ),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    role = Role.Button,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClick,
+                ),
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1296,6 +1330,7 @@ fun BackgroundAudioMiniBar(
                 .padding(horizontal = 14.dp)
                 .padding(bottom = 3.dp),
         )
+        }
     }
 }
 
@@ -1450,62 +1485,72 @@ internal fun LiquidSelectionActionBar(
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalSelectionBarInnerCornerRadius provides innerCornerRadius) {
-            Row(
+            Box(
                 modifier = Modifier
                     .widthIn(max = 432.dp)
                     .fillMaxWidth()
-                    .height(BottomNavBarHeight)
-                    .drawWithCache {
-                        val outline = barShape.createOutline(size, layoutDirection, this)
-                        val clipPath = outline.toClipPath()
-                        val outerStrokePx = 0.75.dp.toPx()
-                        val innerInsetPx = 0.75.dp.toPx()
-                        val innerStrokePx = 0.95.dp.toPx()
-                        val innerSize = Size(
-                            width = (size.width - innerInsetPx * 2f).coerceAtLeast(1f),
-                            height = (size.height - innerInsetPx * 2f).coerceAtLeast(1f),
-                        )
-                        val innerOutline = barShape.createOutline(innerSize, layoutDirection, this)
-                        onDrawWithContent {
-                            drawContent()
-                            if (!a11y.increaseContrast && resolvedTier != GlassRenderTier.Off) {
-                                val outerContourColor = if (isNight) {
-                                    Color.White.copy(alpha = 0.22f)
-                                } else {
-                                    Color(0xFF0F172A).copy(alpha = 0.12f)
-                                }
-                                drawOutline(
-                                    outline = outline,
-                                    color = outerContourColor,
-                                    style = Stroke(width = outerStrokePx),
-                                )
-                                clipPath(clipPath) {
-                                    translate(left = innerInsetPx, top = innerInsetPx) {
-                                        drawOutline(
-                                            outline = innerOutline,
-                                            color = Color.White.copy(
-                                                alpha = if (isNight) 0.34f else 0.88f,
-                                            ),
-                                            style = Stroke(width = innerStrokePx),
-                                        )
+                    .height(BottomNavBarHeight),
+            ) {
+                // 独立背景玻璃层：避免 DrawBackdropNode 内部 clip 裁掉多选操作按钮焦散溢光与凝胶拉伸
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .drawWithCache {
+                            val outline = barShape.createOutline(size, layoutDirection, this)
+                            val clipPath = outline.toClipPath()
+                            val outerStrokePx = 0.75.dp.toPx()
+                            val innerInsetPx = 0.75.dp.toPx()
+                            val innerStrokePx = 0.95.dp.toPx()
+                            val innerSize = Size(
+                                width = (size.width - innerInsetPx * 2f).coerceAtLeast(1f),
+                                height = (size.height - innerInsetPx * 2f).coerceAtLeast(1f),
+                            )
+                            val innerOutline = barShape.createOutline(innerSize, layoutDirection, this)
+                            onDrawWithContent {
+                                drawContent()
+                                if (!a11y.increaseContrast && resolvedTier != GlassRenderTier.Off) {
+                                    val outerContourColor = if (isNight) {
+                                        Color.White.copy(alpha = 0.22f)
+                                    } else {
+                                        Color(0xFF0F172A).copy(alpha = 0.12f)
+                                    }
+                                    drawOutline(
+                                        outline = outline,
+                                        color = outerContourColor,
+                                        style = Stroke(width = outerStrokePx),
+                                    )
+                                    clipPath(clipPath) {
+                                        translate(left = innerInsetPx, top = innerInsetPx) {
+                                            drawOutline(
+                                                outline = innerOutline,
+                                                color = Color.White.copy(
+                                                    alpha = if (isNight) 0.34f else 0.88f,
+                                                ),
+                                                style = Stroke(width = innerStrokePx),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    .liquidGlass(
-                        shape = barShape,
-                        backdrop = backdrop,
-                        spec = barSpec,
-                        variant = null,
-                        contentOverlapFraction = opticalSample.contentOverlapFraction,
-                        ambientShadowTint = opticalSample.ambientShadowTint,
-                        backdropLuminance = opticalSample.backdropLuminance,
-                    )
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                content = content,
-            )
+                        .liquidGlass(
+                            shape = barShape,
+                            backdrop = backdrop,
+                            spec = barSpec,
+                            variant = null,
+                            contentOverlapFraction = opticalSample.contentOverlapFraction,
+                            ambientShadowTint = opticalSample.ambientShadowTint,
+                            backdropLuminance = opticalSample.backdropLuminance,
+                        ),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content,
+                )
+            }
         }
     }
 }
