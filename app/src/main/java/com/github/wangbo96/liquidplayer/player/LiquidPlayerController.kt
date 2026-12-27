@@ -53,6 +53,8 @@ data class PlaybackQueueItem(
     val thumbnailUri: Uri? = null,
     val startPositionMs: Long = 0L,
     val videoId: Long = -1L,
+    /** 是否为外部应用临时授权传入的一次性视频（退出后授权失效，不写入公开 PlayHistory） */
+    val isEphemeralExternal: Boolean = false,
 )
 
 /**

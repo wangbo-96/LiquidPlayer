@@ -1,15 +1,25 @@
 package com.github.wangbo96.liquidplayer.ui
 
+import android.Manifest
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import com.github.wangbo96.liquidplayer.PlayerActivity
+import com.github.wangbo96.liquidplayer.data.media.VideoLibraryRepository
 import com.github.wangbo96.liquidplayer.design.model.VaultVideoUi
 import com.github.wangbo96.liquidplayer.design.model.VideoItemUi
 import com.github.wangbo96.liquidplayer.player.PlaybackQueueItem
 import com.github.wangbo96.liquidplayer.vault.VaultCipherDataSource
+import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 private val launchRequestIdGenerator = AtomicLong(1L)
@@ -212,21 +222,256 @@ object PlayerLaunchContract {
         val externalUri = extractExternalUri(intent) ?: return null
         val displayName = resolveDisplayName(context, externalUri)
         val isPrivate = VaultCipherDataSource.isVaultUri(externalUri)
+        val resolvedExternal = if (isPrivate) {
+            ResolvedExternalLaunch(
+                mediaKey = externalUri.toString(),
+                playableUri = externalUri,
+                folderPath = "",
+                isEphemeralExternal = false,
+            )
+        } else {
+            resolveExternalLaunchTarget(context, intent, externalUri)
+        }
         return PlayerLaunchRequest(
             queue = listOf(
                 PlaybackQueueItem(
-                    id = externalUri.toString(),
-                    uri = externalUri,
+                    id = resolvedExternal.mediaKey,
+                    uri = resolvedExternal.playableUri,
                     title = displayName.substringBeforeLast('.', displayName),
-                    subtitle = "",
-                    thumbnailUri = if (isPrivate) null else externalUri,
+                    subtitle = resolvedExternal.folderPath.substringAfterLast('/'),
+                    thumbnailUri = if (isPrivate) null else resolvedExternal.playableUri,
                     startPositionMs = 0L,
+                    isEphemeralExternal = resolvedExternal.isEphemeralExternal,
                 )
             ),
             startIndex = 0,
             isPrivateVideo = isPrivate,
             resumeActiveBackgroundSession = false,
+            folderPathsById = if (resolvedExternal.folderPath.isNotEmpty()) {
+                mapOf(resolvedExternal.mediaKey to resolvedExternal.folderPath)
+            } else {
+                emptyMap()
+            },
         )
+    }
+
+    private data class ResolvedExternalLaunch(
+        val mediaKey: String,
+        val playableUri: Uri,
+        val folderPath: String,
+        val isEphemeralExternal: Boolean,
+    )
+
+    /**
+     * 对外部应用传入的视频 URI 做来源归类与本地库规范化：
+     * - 若可稳定映射回系统 MediaStore 或共享存储可读本地文件，复用与视频库一致的 mediaKey 并保留历史；
+     * - 若为第三方 App 的一次性 FileProvider 授权（未携带可持久化读权限），标记为 `isEphemeralExternal = true`，
+     *   当次正常播放但不写入 `PlayHistory`，避免在「最近播放」中残留点不开的失效条目。
+     */
+    private fun resolveExternalLaunchTarget(
+        context: Context,
+        intent: Intent,
+        externalUri: Uri,
+    ): ResolvedExternalLaunch {
+        val rawUriString = externalUri.toString()
+        val hasFullMediaPermission = hasFullMediaReadPermission(context)
+
+        // 1. 直接匹配系统 MediaStore 视频 URI（如 content://media/external/video/media/<id>）
+        val directMediaId = extractMediaStoreVideoId(rawUriString)
+        if (directMediaId != null) {
+            if (hasFullMediaPermission) {
+                val canonicalUri = ContentUris.withAppendedId(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    directMediaId,
+                )
+                val folderPath = queryMediaStoreFolderPath(context, canonicalUri)
+                return ResolvedExternalLaunch(
+                    mediaKey = canonicalUri.toString(),
+                    playableUri = canonicalUri,
+                    folderPath = folderPath,
+                    isEphemeralExternal = false,
+                )
+            }
+            return ResolvedExternalLaunch(
+                mediaKey = rawUriString,
+                playableUri = externalUri,
+                folderPath = "",
+                isEphemeralExternal = true,
+            )
+        }
+
+        // 2. 系统媒体文档提供器（com.android.providers.media.documents -> video:<id>）
+        if (externalUri.scheme.equals("content", ignoreCase = true) &&
+            externalUri.authority == "com.android.providers.media.documents" &&
+            DocumentsContract.isDocumentUri(context, externalUri)
+        ) {
+            val docId = runCatching { DocumentsContract.getDocumentId(externalUri) }.getOrNull().orEmpty()
+            val mediaDocVideoId = extractMediaDocumentVideoId(docId)
+            if (mediaDocVideoId != null && hasFullMediaPermission) {
+                val canonicalUri = ContentUris.withAppendedId(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    mediaDocVideoId,
+                )
+                val folderPath = queryMediaStoreFolderPath(context, canonicalUri)
+                return ResolvedExternalLaunch(
+                    mediaKey = canonicalUri.toString(),
+                    playableUri = canonicalUri,
+                    folderPath = folderPath,
+                    isEphemeralExternal = false,
+                )
+            }
+        }
+
+        // 3. 本地 file:// 或系统外部存储文档提供器（com.android.externalstorage.documents）
+        val candidateFilePath = resolveLocalFilePath(context, externalUri)
+        if (!candidateFilePath.isNullOrBlank()) {
+            if (hasFullMediaPermission) {
+                val matchedMediaUri = queryMediaStoreUriByFilePath(context, candidateFilePath)
+                if (matchedMediaUri != null) {
+                    val folderPath = VideoLibraryRepository.normalizeFolderPath(
+                        File(candidateFilePath).parent.orEmpty()
+                    )
+                    return ResolvedExternalLaunch(
+                        mediaKey = matchedMediaUri.toString(),
+                        playableUri = matchedMediaUri,
+                        folderPath = folderPath,
+                        isEphemeralExternal = false,
+                    )
+                }
+            }
+            val file = File(candidateFilePath)
+            if (isSharedStorageFilePath(candidateFilePath) && file.isFile && file.canRead()) {
+                val canonicalPath = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                val folderPath = VideoLibraryRepository.normalizeFolderPath(
+                    File(canonicalPath).parent.orEmpty()
+                )
+                return ResolvedExternalLaunch(
+                    mediaKey = canonicalPath,
+                    playableUri = Uri.fromFile(File(canonicalPath)),
+                    folderPath = folderPath,
+                    isEphemeralExternal = false,
+                )
+            }
+        }
+
+        // 4. 其他 content://（第三方 FileProvider / SAF）：仅当来源方明确授予持久读权限时才允许记录历史
+        if (externalUri.scheme.equals("content", ignoreCase = true)) {
+            val persisted = tryEnsurePersistableReadPermission(context, intent, externalUri)
+            return ResolvedExternalLaunch(
+                mediaKey = rawUriString,
+                playableUri = externalUri,
+                folderPath = "",
+                isEphemeralExternal = !persisted,
+            )
+        }
+
+        return ResolvedExternalLaunch(
+            mediaKey = rawUriString,
+            playableUri = externalUri,
+            folderPath = "",
+            isEphemeralExternal = true,
+        )
+    }
+
+    private fun hasFullMediaReadPermission(context: Context): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun resolveLocalFilePath(context: Context, uri: Uri): String? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            return uri.path?.takeIf { it.isNotBlank() }
+        }
+        if (uri.scheme.equals("content", ignoreCase = true) &&
+            uri.authority == "com.android.externalstorage.documents" &&
+            DocumentsContract.isDocumentUri(context, uri)
+        ) {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull().orEmpty()
+            @Suppress("DEPRECATION")
+            val storageRoot = Environment.getExternalStorageDirectory()?.absolutePath.orEmpty()
+            return extractPrimaryStoragePathFromDocumentId(docId, storageRoot)
+        }
+        return null
+    }
+
+    private fun queryMediaStoreFolderPath(context: Context, mediaUri: Uri): String {
+        val projection = buildList {
+            @Suppress("DEPRECATION")
+            add(MediaStore.Video.Media.DATA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Video.Media.RELATIVE_PATH)
+            }
+        }.toTypedArray()
+        return runCatching {
+            context.contentResolver.query(mediaUri, projection, null, null, null)?.use { c ->
+                if (!c.moveToFirst()) return@use ""
+                @Suppress("DEPRECATION")
+                val dataIdx = c.getColumnIndex(MediaStore.Video.Media.DATA)
+                val filePath = if (dataIdx >= 0) c.getString(dataIdx).orEmpty() else ""
+                if (filePath.isNotBlank()) {
+                    return@use VideoLibraryRepository.normalizeFolderPath(File(filePath).parent.orEmpty())
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val relIdx = c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+                    val relPath = if (relIdx >= 0) c.getString(relIdx).orEmpty() else ""
+                    return@use VideoLibraryRepository.normalizeFolderPath(relPath)
+                }
+                ""
+            }.orEmpty()
+        }.getOrDefault("")
+    }
+
+    private fun queryMediaStoreUriByFilePath(context: Context, filePath: String): Uri? {
+        return runCatching {
+            @Suppress("DEPRECATION")
+            context.contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Video.Media._ID),
+                "${MediaStore.Video.Media.DATA} = ?",
+                arrayOf(filePath),
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val id = c.getLong(0)
+                    ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun tryEnsurePersistableReadPermission(
+        context: Context,
+        intent: Intent,
+        uri: Uri,
+    ): Boolean {
+        val uriText = uri.toString()
+        val alreadyPersisted = runCatching {
+            context.contentResolver.persistedUriPermissions.any {
+                it.isReadPermission && it.uri.toString() == uriText
+            }
+        }.getOrDefault(false)
+        if (alreadyPersisted) {
+            return true
+        }
+        val canPersist = (intent.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0
+        if (!canPersist) {
+            return false
+        }
+        return runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+            context.contentResolver.persistedUriPermissions.any {
+                it.isReadPermission && it.uri.toString() == uriText
+            }
+        }.getOrDefault(false)
     }
 
     private fun extractExternalUri(intent: Intent): Uri? {
@@ -269,4 +514,85 @@ object PlayerLaunchContract {
         return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "Video"
     }
+}
+
+private val MEDIA_STORE_VIDEO_URI_REGEX = Regex(
+    "^content://media/[^/]+/video/media/(\\d+)$",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * 从标准 MediaStore 视频 URI 中提取数字 `_id`（自动忽略查询参数与片段），
+ * 支持 `external`、`external_primary` 等卷名。
+ */
+internal fun extractMediaStoreVideoId(uriString: String): Long? {
+    val clean = uriString.trim().substringBefore('?').substringBefore('#')
+    val match = MEDIA_STORE_VIDEO_URI_REGEX.matchEntire(clean) ?: return null
+    return match.groupValues.getOrNull(1)?.toLongOrNull()
+}
+
+/**
+ * 从 `com.android.providers.media.documents` 的 documentId（如 `video:12345`）中提取视频 ID。
+ */
+internal fun extractMediaDocumentVideoId(docId: String): Long? {
+    val split = docId.trim().split(':', limit = 2)
+    if (split.size != 2 || !split[0].equals("video", ignoreCase = true)) {
+        return null
+    }
+    return split[1].toLongOrNull()
+}
+
+/**
+ * 将 `com.android.externalstorage.documents` 的主存储 documentId（`primary:Movies/a.mp4`）还原为绝对路径。
+ */
+internal fun extractPrimaryStoragePathFromDocumentId(
+    docId: String,
+    externalStorageRoot: String,
+): String? {
+    val root = externalStorageRoot.trimEnd('/', '\\')
+    if (root.isEmpty()) return null
+    val split = docId.trim().split(':', limit = 2)
+    if (split.size != 2 || !split[0].equals("primary", ignoreCase = true)) {
+        return null
+    }
+    val relative = split[1].trimStart('/', '\\')
+    if (relative.isEmpty()) return null
+    return "$root/$relative"
+}
+
+/**
+ * 判断绝对路径是否位于公开共享外部存储（排除 `/data/data` 等其他应用私有目录与本应用私密隐藏目录）。
+ */
+internal fun isSharedStorageFilePath(filePath: String): Boolean {
+    val normalized = VideoLibraryRepository.normalizeFolderPath(filePath).lowercase(Locale.ROOT)
+    if (normalized.isEmpty()) return false
+    val inSharedRoot = normalized.startsWith("/storage/") ||
+        normalized.startsWith("/sdcard/") ||
+        normalized.startsWith("/mnt/media_rw/")
+    if (!inSharedRoot) return false
+    if (normalized.contains("/android/data/") || normalized.contains("/android/obb/")) {
+        return false
+    }
+    if (normalized.contains("/.liquidplayer/.privatefolder/")) {
+        return false
+    }
+    return true
+}
+
+/**
+ * 判断一条 URI 字符串是否属于第三方 App 临时授权的 `content://` URI（既不是标准 MediaStore 视频 URI，
+ * 也不在应用已持有的持久化读取授权列表中）。此类 URI 在播放页关闭后会立即失去访问权限。
+ */
+internal fun isEphemeralExternalContentUriString(
+    uriString: String,
+    persistedReadUris: Set<String>,
+): Boolean {
+    val trimmed = uriString.trim()
+    if (!trimmed.startsWith("content://", ignoreCase = true)) {
+        return false
+    }
+    if (extractMediaStoreVideoId(trimmed) != null) {
+        return false
+    }
+    return trimmed !in persistedReadUris
 }

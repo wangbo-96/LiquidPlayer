@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.wangbo96.liquidplayer.design.components.InsetGroupedSectionCard
+import com.github.wangbo96.liquidplayer.design.components.LiquidAlertResult
 import com.github.wangbo96.liquidplayer.design.components.LiquidCapsuleButton
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassDivider
 import com.github.wangbo96.liquidplayer.design.components.LiquidGlassRadioIndicator
@@ -76,6 +78,7 @@ import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.launch
 
 /**
  * 【设置】页完整事件回调集合。
@@ -114,6 +117,7 @@ data class SettingsCallbacks(
     val onRescanLibrary: () -> Unit = {},
     val onToggleScanHiddenFiles: (Boolean) -> Unit = {},
     val onToggleScanNoMedia: (Boolean) -> Unit = {},
+    val onClearPlayHistory: () -> Unit = {},
 
     // 私密保险箱
     val onOpenVaultPinSettings: () -> Unit = {},
@@ -138,6 +142,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val modalHost = LocalLiquidModalHostState.current
+    val coroutineScope = rememberCoroutineScope()
     val bottomClearance = LocalMainBottomBarClearance.current
     val density = LocalDensity.current
     val statusBarTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
@@ -559,6 +564,29 @@ fun SettingsScreen(
                         title = liquidText("扫描含 .nomedia 标记的文件夹", "Scan .nomedia Folders"),
                         checked = state.scanNoMediaFolders,
                         onCheckedChange = callbacks.onToggleScanNoMedia,
+                    )
+                    LiquidGlassDivider()
+                    SettingsOptionRow(
+                        title = liquidText("清空播放历史", "Clear Playback History"),
+                        subtitle = liquidText(
+                            "清空最近播放列表与断点续播记录，不删除本地视频文件",
+                            "Clear recent plays and resume positions without deleting videos",
+                        ),
+                        value = liquidText("清空", "Clear"),
+                        onClick = {
+                            coroutineScope.launch {
+                                val confirm = modalHost.showAlert(
+                                    title = "清空播放历史",
+                                    message = "将清空全部最近播放记录与断点续播进度，不会删除本地视频文件，也不影响私密保险箱。",
+                                    confirmLabel = "清空",
+                                    dismissLabel = "取消",
+                                    destructiveConfirm = true,
+                                )
+                                if (confirm == LiquidAlertResult.Confirmed) {
+                                    callbacks.onClearPlayHistory()
+                                }
+                            }
+                        },
                     )
                 }
             }

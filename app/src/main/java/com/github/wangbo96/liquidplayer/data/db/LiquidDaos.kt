@@ -114,6 +114,9 @@ interface PlayHistoryDao {
     @Query("SELECT * FROM PlayHistory ORDER BY lastPlayedAtMs DESC")
     fun observeAll(): Flow<List<PlayHistoryEntity>>
 
+    @Query("SELECT * FROM PlayHistory ORDER BY lastPlayedAtMs DESC")
+    suspend fun getAll(): List<PlayHistoryEntity>
+
     @Query("SELECT * FROM PlayHistory ORDER BY lastPlayedAtMs DESC LIMIT :limit")
     fun observeRecent(limit: Int): Flow<List<PlayHistoryEntity>>
 

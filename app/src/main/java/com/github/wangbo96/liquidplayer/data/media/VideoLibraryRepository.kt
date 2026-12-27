@@ -1,10 +1,12 @@
 package com.github.wangbo96.liquidplayer.data.media
 
+import android.Manifest
 import android.app.RecoverableSecurityException
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -12,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.github.wangbo96.liquidplayer.data.db.LiquidDatabase
 import com.github.wangbo96.liquidplayer.data.db.MediaEntity
@@ -22,12 +25,15 @@ import com.github.wangbo96.liquidplayer.data.db.PlaylistSummaryRow
 import com.github.wangbo96.liquidplayer.data.prefs.PlayerPreferences
 import com.github.wangbo96.liquidplayer.data.prefs.SortOrder
 import com.github.wangbo96.liquidplayer.data.prefs.VideoSortBy
+import com.github.wangbo96.liquidplayer.ui.extractMediaStoreVideoId
+import com.github.wangbo96.liquidplayer.ui.isEphemeralExternalContentUriString
 import com.github.wangbo96.liquidplayer.vault.VaultCryptoStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.Locale
 
 /**
@@ -58,10 +64,12 @@ class VideoLibraryRepository(
 
     /**
      * 刷新本地视频库并同步至 Room 缓存（支持分别控制隐藏文件与 .nomedia 目录扫描）。
+     * 同步完成后顺带清理已明确失效的外部临时授权历史与已从磁盘删除的历史残影。
      */
     suspend fun refreshLibrary(
         scanHiddenFiles: Boolean,
-        scanNoMediaFolders: Boolean
+        scanNoMediaFolders: Boolean,
+        canPruneMissingLocalFiles: Boolean = false
     ): Int = withContext(Dispatchers.IO) {
         val scanTimestampMs = System.currentTimeMillis()
         // 保留已解析缓存的视频编码、音频编码与码率，避免每次刷新丢失技术属性
@@ -97,6 +105,10 @@ class VideoLibraryRepository(
             enrichMissingMetadataIfNeeded(item, existingByKey[item.mediaKey])
         }
         mediaDao.syncScannedMedias(finalList, scanTimestampMs)
+        pruneInvalidPlayHistoryInternal(
+            existingMediaKeys = finalList.mapTo(HashSet(finalList.size)) { it.mediaKey },
+            canPruneMissingLocalFiles = canPruneMissingLocalFiles
+        )
         finalList.size
     }
 
@@ -232,6 +244,153 @@ class VideoLibraryRepository(
 
     suspend fun clearAllPlayHistory() = withContext(Dispatchers.IO) {
         playHistoryDao.clearAll()
+    }
+
+    /**
+     * 获取当前应用持有持久化读取授权的 URI 字符串集合（SAF / 带可持久权限的外部文档）。
+     */
+    fun getPersistedReadUris(): Set<String> {
+        return runCatching {
+            appContext.contentResolver.persistedUriPermissions
+                .asSequence()
+                .filter { it.isReadPermission }
+                .map { it.uri.toString() }
+                .toHashSet()
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * 清理 `PlayHistory` 中明确已失效的历史记录：
+     * - 第三方 App 临时授权的 `content://` URI（未持有持久化读取权限，切回主界面后无法再播放）；
+     * - 当 `canPruneMissingLocalFiles = true`（具备完整存储权限）时，一并清理已从磁盘删除的本地视频残影；
+     * - 严禁误删被加入黑名单或临时关闭隐藏目录扫描的视频进度，便于用户恢复显示后继续续播。
+     */
+    suspend fun pruneInvalidPlayHistory(
+        canPruneMissingLocalFiles: Boolean = false
+    ): Int = withContext(Dispatchers.IO) {
+        val existingKeys = mediaDao.getAll().mapTo(HashSet()) { it.mediaKey }
+        pruneInvalidPlayHistoryInternal(
+            existingMediaKeys = existingKeys,
+            canPruneMissingLocalFiles = canPruneMissingLocalFiles
+        )
+    }
+
+    /**
+     * 校验一条视频记录当前是否仍然可读（用于点击「最近播放」前的轻量防呆，避免外部文件被删或权限过期后进入播放页黑屏报错）。
+     */
+    suspend fun isVideoPlayable(
+        contentUri: String,
+        filePath: String = ""
+    ): Boolean = withContext(Dispatchers.IO) {
+        val trimmedUri = contentUri.trim()
+        if (trimmedUri.isEmpty()) return@withContext false
+        val uri = runCatching { Uri.parse(trimmedUri) }.getOrNull() ?: return@withContext false
+        when (uri.scheme?.lowercase(Locale.ROOT)) {
+            "content" -> {
+                if (isEphemeralExternalContentUriString(trimmedUri, getPersistedReadUris())) {
+                    return@withContext false
+                }
+                try {
+                    appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                } catch (_: SecurityException) {
+                    false
+                } catch (_: FileNotFoundException) {
+                    false
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            "file" -> {
+                val path = filePath.ifBlank { uri.path.orEmpty() }
+                if (path.isBlank()) return@withContext false
+                val file = File(path)
+                file.isFile && file.canRead()
+            }
+            else -> false
+        }
+    }
+
+    private suspend fun pruneInvalidPlayHistoryInternal(
+        existingMediaKeys: Set<String>,
+        canPruneMissingLocalFiles: Boolean
+    ): Int {
+        val histories = playHistoryDao.getAll()
+        if (histories.isEmpty()) return 0
+
+        val persistedReadUris = getPersistedReadUris()
+        val hasDirectFileAccess = hasDirectFileReadAccess()
+        val staleKeys = ArrayList<String>()
+
+        for (history in histories) {
+            if (history.mediaKey in existingMediaKeys) {
+                continue
+            }
+            val uriStr = history.contentUri.trim()
+            if (uriStr.isEmpty()) {
+                staleKeys.add(history.mediaKey)
+                continue
+            }
+            // 1. 第三方 App 临时授权 content://（未持久化）：离开原播放页后即失权，直接安全清理
+            if (isEphemeralExternalContentUriString(uriStr, persistedReadUris)) {
+                staleKeys.add(history.mediaKey)
+                continue
+            }
+            if (!canPruneMissingLocalFiles) {
+                continue
+            }
+            // 2. 具备完整媒体权限时，确认外部删除的 MediaStore 视频已不存在再清理
+            if (extractMediaStoreVideoId(uriStr) != null) {
+                if (isMediaStoreVideoConfirmedMissing(Uri.parse(uriStr))) {
+                    staleKeys.add(history.mediaKey)
+                }
+                continue
+            }
+            // 3. 具备直接文件访问权限时，确认 file:// 对应的物理文件确实已从磁盘消失再清理
+            if (uriStr.startsWith("file://", ignoreCase = true) && hasDirectFileAccess) {
+                val path = runCatching { Uri.parse(uriStr).path.orEmpty() }.getOrDefault("")
+                if (path.isNotBlank() && !File(path).exists()) {
+                    staleKeys.add(history.mediaKey)
+                }
+            }
+        }
+
+        if (staleKeys.isEmpty()) return 0
+        staleKeys.chunked(SQL_BATCH_SIZE).forEach { chunk ->
+            playHistoryDao.deleteByKeys(chunk)
+        }
+        return staleKeys.size
+    }
+
+    private fun hasDirectFileReadAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun isMediaStoreVideoConfirmedMissing(uri: Uri): Boolean {
+        return try {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Video.Media._ID),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                cursor.count == 0
+            } ?: false
+        } catch (_: FileNotFoundException) {
+            true
+        } catch (_: SecurityException) {
+            // 仅因权限不足无法查询时绝不误删历史记录
+            false
+        } catch (_: Exception) {
+            false
+        }
     }
 
     // endregion
@@ -1205,6 +1364,43 @@ class VideoLibraryRepository(
                 }
             }
             return false
+        }
+
+        /**
+         * 过滤用于首页「最近播放」横栏展示的有效历史记录：
+         * - 自动剔除第三方 App 临时授权的 `content://` 残留条目；
+         * - 自动剔除命中黑名单文件夹、已被关闭隐藏扫描、已被外部删除或无权限读取的条目；
+         * - 仅保留当前可见视频库中存在或持有持久化读取授权的视频记录。
+         */
+        fun filterRecentPlaysForDisplay(
+            histories: List<PlayHistoryEntity>,
+            visibleMediaKeys: Set<String>,
+            blacklistFolders: Set<String>,
+            persistedReadUris: Set<String>,
+            limit: Int = 20
+        ): List<PlayHistoryEntity> {
+            if (histories.isEmpty() || limit <= 0) return emptyList()
+            val result = ArrayList<PlayHistoryEntity>(minOf(histories.size, limit))
+            for (history in histories) {
+                val uriStr = history.contentUri.trim()
+                if (uriStr.isEmpty()) continue
+                if (isEphemeralExternalContentUriString(uriStr, persistedReadUris)) {
+                    continue
+                }
+                if (history.folderPath.isNotBlank() && isPathBlacklisted(history.folderPath, blacklistFolders)) {
+                    continue
+                }
+                val isVisibleLocalVideo = history.mediaKey in visibleMediaKeys
+                val isPersistedExternalVideo = uriStr in persistedReadUris
+                if (!isVisibleLocalVideo && !isPersistedExternalVideo) {
+                    continue
+                }
+                result.add(history)
+                if (result.size >= limit) {
+                    break
+                }
+            }
+            return result
         }
 
         /**

@@ -1,5 +1,6 @@
 package com.github.wangbo96.liquidplayer.data
 
+import com.github.wangbo96.liquidplayer.data.db.PlayHistoryEntity
 import com.github.wangbo96.liquidplayer.data.media.VideoItem
 import com.github.wangbo96.liquidplayer.data.media.VideoLibraryRepository
 import com.github.wangbo96.liquidplayer.data.prefs.DefaultVideoSection
@@ -11,6 +12,11 @@ import com.github.wangbo96.liquidplayer.design.components.computeDragSelectionKe
 import com.github.wangbo96.liquidplayer.design.components.computeEdgeAutoScrollVelocity
 import com.github.wangbo96.liquidplayer.design.model.VideoSectionTab
 import com.github.wangbo96.liquidplayer.design.model.VideoViewMode
+import com.github.wangbo96.liquidplayer.ui.extractMediaDocumentVideoId
+import com.github.wangbo96.liquidplayer.ui.extractMediaStoreVideoId
+import com.github.wangbo96.liquidplayer.ui.extractPrimaryStoragePathFromDocumentId
+import com.github.wangbo96.liquidplayer.ui.isEphemeralExternalContentUriString
+import com.github.wangbo96.liquidplayer.ui.isSharedStorageFilePath
 import com.github.wangbo96.liquidplayer.ui.toDataDefaultVideoSection
 import com.github.wangbo96.liquidplayer.ui.toDataViewMode
 import com.github.wangbo96.liquidplayer.ui.toUiFolderItem
@@ -18,6 +24,7 @@ import com.github.wangbo96.liquidplayer.ui.toUiVideoSection
 import com.github.wangbo96.liquidplayer.ui.toUiViewMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -288,5 +295,112 @@ class VideoLibraryLogicTest {
         for (tab in VideoSectionTab.entries) {
             assertEquals(tab, tab.toDataDefaultVideoSection().toUiVideoSection())
         }
+    }
+
+    @Test
+    fun externalUriHelpersClassifyMediaStoreLocalAndEphemeralUrisAccurately() {
+        assertEquals(12345L, extractMediaStoreVideoId("content://media/external/video/media/12345"))
+        assertEquals(98765L, extractMediaStoreVideoId("content://media/external_primary/video/media/98765?foo=1"))
+        assertNull(extractMediaStoreVideoId("content://com.tencent.mm.external.fileprovider/external/video.mp4"))
+        assertNull(extractMediaStoreVideoId("content://media/external/images/media/100"))
+
+        assertEquals(42L, extractMediaDocumentVideoId("video:42"))
+        assertNull(extractMediaDocumentVideoId("image:42"))
+        assertNull(extractMediaDocumentVideoId("video:abc"))
+
+        assertEquals(
+            "/storage/emulated/0/Download/clip.mp4",
+            extractPrimaryStoragePathFromDocumentId("primary:Download/clip.mp4", "/storage/emulated/0"),
+        )
+        assertNull(extractPrimaryStoragePathFromDocumentId("home:Download/clip.mp4", "/storage/emulated/0"))
+
+        assertTrue(isSharedStorageFilePath("/storage/emulated/0/Movies/demo.mp4"))
+        assertFalse(isSharedStorageFilePath("/data/user/0/com.example/cache/temp.mp4"))
+        assertFalse(isSharedStorageFilePath("/storage/emulated/0/Android/data/com.example/cache/temp.mp4"))
+        assertFalse(isSharedStorageFilePath("/storage/emulated/0/.LiquidPlayer/.privateFolder/secret.mp4"))
+
+        val persisted = setOf("content://com.android.externalstorage.documents/document/primary%3AMovies%2Fdemo.mp4")
+        assertTrue(
+            isEphemeralExternalContentUriString(
+                "content://com.tencent.mm.external.fileprovider/external/clip.mp4",
+                persisted,
+            )
+        )
+        assertFalse(
+            isEphemeralExternalContentUriString(
+                "content://media/external/video/media/12345",
+                persisted,
+            )
+        )
+        assertFalse(
+            isEphemeralExternalContentUriString(
+                "content://com.android.externalstorage.documents/document/primary%3AMovies%2Fdemo.mp4",
+                persisted,
+            )
+        )
+        assertFalse(
+            isEphemeralExternalContentUriString(
+                "file:///storage/emulated/0/Movies/demo.mp4",
+                persisted,
+            )
+        )
+    }
+
+    @Test
+    fun filterRecentPlaysExcludesEphemeralExternalBlacklistedAndMissingEntries() {
+        val visibleLocalKey = "content://media/external/video/media/10"
+        val hiddenOrDeletedLocalKey = "content://media/external/video/media/20"
+        val blacklistedLocalKey = "content://media/external/video/media/30"
+        val ephemeralExternalUri = "content://com.tencent.mm.external.fileprovider/external/tmp.mp4"
+        val persistedExternalUri = "content://com.example.docprovider/document/77"
+
+        val histories = listOf(
+            PlayHistoryEntity(
+                mediaKey = ephemeralExternalUri,
+                contentUri = ephemeralExternalUri,
+                displayName = "tmp.mp4",
+                lastPlayedAtMs = 5000L,
+            ),
+            PlayHistoryEntity(
+                mediaKey = visibleLocalKey,
+                contentUri = visibleLocalKey,
+                displayName = "movie.mp4",
+                folderPath = "/storage/emulated/0/Movies",
+                lastPlayedAtMs = 4000L,
+            ),
+            PlayHistoryEntity(
+                mediaKey = blacklistedLocalKey,
+                contentUri = blacklistedLocalKey,
+                displayName = "blocked.mp4",
+                folderPath = "/storage/emulated/0/Secret/Sub",
+                lastPlayedAtMs = 3000L,
+            ),
+            PlayHistoryEntity(
+                mediaKey = hiddenOrDeletedLocalKey,
+                contentUri = hiddenOrDeletedLocalKey,
+                displayName = "deleted.mp4",
+                folderPath = "/storage/emulated/0/Movies",
+                lastPlayedAtMs = 2000L,
+            ),
+            PlayHistoryEntity(
+                mediaKey = persistedExternalUri,
+                contentUri = persistedExternalUri,
+                displayName = "persisted.mkv",
+                lastPlayedAtMs = 1000L,
+            ),
+        )
+
+        val filtered = VideoLibraryRepository.filterRecentPlaysForDisplay(
+            histories = histories,
+            visibleMediaKeys = setOf(visibleLocalKey, blacklistedLocalKey),
+            blacklistFolders = setOf("/storage/emulated/0/Secret"),
+            persistedReadUris = setOf(persistedExternalUri),
+            limit = 20,
+        )
+
+        assertEquals(
+            listOf(visibleLocalKey, persistedExternalUri),
+            filtered.map { it.mediaKey },
+        )
     }
 }

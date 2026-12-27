@@ -847,8 +847,9 @@ class PlayerActivity : FragmentActivity() {
             controller.setAutoPlayNext(currentPrefs.autoPlayNext)
 
             val targetItem = request.queue[request.startIndex]
+            val skipHistoryPersistence = request.isPrivateVideo || targetItem.isEphemeralExternal
             val savedPositionMs = loadSavedPositionMs(targetItem, request.isPrivateVideo)
-            val savedHistory = if (!request.isPrivateVideo) {
+            val savedHistory = if (!skipHistoryPersistence) {
                 container.videoLibraryRepository.getPlayHistory(targetItem.id)
             } else {
                 null
@@ -1703,6 +1704,9 @@ class PlayerActivity : FragmentActivity() {
             val vaultId = VaultCipherDataSource.extractVaultId(item.uri) ?: item.id
             return container.database.vaultVideoDao().getById(vaultId)?.lastPositionMs ?: 0L
         }
+        if (item.isEphemeralExternal) {
+            return item.startPositionMs
+        }
         val historyPos = container.videoLibraryRepository.getPlayHistory(item.id)?.lastPositionMs
         return historyPos ?: item.startPositionMs
     }
@@ -1720,6 +1724,9 @@ class PlayerActivity : FragmentActivity() {
                 offsetX = vault.zoomOffsetX,
                 offsetY = vault.zoomOffsetY,
             )
+        }
+        if (item.isEphemeralExternal) {
+            return null
         }
         val history = container.videoLibraryRepository.getPlayHistory(item.id) ?: return null
         return PendingZoomRestore(
@@ -1777,6 +1784,12 @@ class PlayerActivity : FragmentActivity() {
                     zoomOffsetY = zoomTriple.third,
                 )
             }
+            return
+        }
+
+        // 外部应用通过临时授权传入的一次性视频（如微信/浏览器/网盘 FileProvider）：
+        // 退出播放页后临时 URI 权限即会失效，禁止写入公开 PlayHistory 污染“最近播放”列表
+        if (item.isEphemeralExternal) {
             return
         }
 

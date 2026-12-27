@@ -476,7 +476,7 @@ class MainActivity : FragmentActivity() {
         }.collectAsState(initial = emptyList())
 
         val recentHistory by remember {
-            container.videoLibraryRepository.observeRecentPlays(limit = 20)
+            container.videoLibraryRepository.observeRecentPlays(limit = 100)
         }.collectAsState(initial = emptyList())
 
         val playlistSummaries by remember {
@@ -1044,8 +1044,15 @@ class MainActivity : FragmentActivity() {
             selectedPlaylistVideosRaw.map { it.toUiVideoItem() }
         }
 
-        val uiRecentPlays = remember(recentHistory, uiVideoByKey) {
-            recentHistory.map { history ->
+        val uiRecentPlays = remember(recentHistory, uiVideoByKey, prefs.blacklistFolders) {
+            val persistedReadUris = container.videoLibraryRepository.getPersistedReadUris()
+            VideoLibraryRepository.filterRecentPlaysForDisplay(
+                histories = recentHistory,
+                visibleMediaKeys = uiVideoByKey.keys,
+                blacklistFolders = prefs.blacklistFolders,
+                persistedReadUris = persistedReadUris,
+                limit = 20,
+            ).map { history ->
                 history.toUiRecentPlay(uiVideoByKey[history.mediaKey])
             }
         }
@@ -1115,10 +1122,15 @@ class MainActivity : FragmentActivity() {
             container.vaultAuthManager.checkBiometricAvailability() == BiometricAvailability.AVAILABLE
         }
 
-        // 启动时清理旧更新缓存，并按 24 小时节流执行一次静默自动检查更新
+        // 启动时清理旧更新缓存及历史遗留的失效外部临时播放记录（不影响任何本地有效视频进度）
         LaunchedEffect(Unit) {
             withContext(Dispatchers.IO) {
                 AppUpdater.cleanupOldApks(this@MainActivity)
+                runCatching {
+                    container.videoLibraryRepository.pruneInvalidPlayHistory(
+                        canPruneMissingLocalFiles = false,
+                    )
+                }
             }
         }
 
@@ -1489,6 +1501,47 @@ class MainActivity : FragmentActivity() {
                                 onToggleRecentExpanded = {
                                     coroutineScope.launch {
                                         container.preferencesRepository.setShowRecentSection(!prefs.showRecentSection)
+                                    }
+                                },
+                                onPlayRecentVideo = { video, queue ->
+                                    coroutineScope.launch {
+                                        val playable = container.videoLibraryRepository.isVideoPlayable(
+                                            contentUri = video.contentUri,
+                                            filePath = video.filePath,
+                                        )
+                                        if (!playable) {
+                                            container.videoLibraryRepository.removePlayHistory(video.mediaKey)
+                                            triggerLibraryRefresh(silent = true)
+                                            toastHostState.enqueue("该视频已移除或外部授权已失效，已从最近播放清理")
+                                            return@launch
+                                        }
+                                        val dataItem = videoByKey[video.mediaKey]
+                                        if (dataItem != null && dataItem.videoCodec.isEmpty()) {
+                                            lifecycleScope.launch {
+                                                runCatching {
+                                                    container.videoLibraryRepository.extractMediaProperties(dataItem)
+                                                }
+                                            }
+                                        }
+                                        startActivity(
+                                            PlayerLaunchContract.createPlayVideoIntent(
+                                                context = this@MainActivity,
+                                                targetVideo = video,
+                                                queue = queue,
+                                            )
+                                        )
+                                    }
+                                },
+                                onRemoveRecentPlay = { mediaKey ->
+                                    coroutineScope.launch {
+                                        container.videoLibraryRepository.removePlayHistory(mediaKey)
+                                        toastHostState.enqueue("已从最近播放移除")
+                                    }
+                                },
+                                onClearRecentPlays = {
+                                    coroutineScope.launch {
+                                        container.videoLibraryRepository.clearAllPlayHistory()
+                                        toastHostState.enqueue("已清空最近播放")
                                     }
                                 },
                                 onRefresh = {
@@ -1997,6 +2050,12 @@ class MainActivity : FragmentActivity() {
                                             promptAllFilesAccessIfNeeded()
                                         }
                                         triggerLibraryRefresh(silent = true)
+                                    }
+                                },
+                                onClearPlayHistory = {
+                                    coroutineScope.launch {
+                                        container.videoLibraryRepository.clearAllPlayHistory()
+                                        toastHostState.enqueue("已清空播放历史")
                                     }
                                 },
                                 onOpenVaultPinSettings = {
@@ -2759,6 +2818,7 @@ class MainActivity : FragmentActivity() {
                 val count = container.videoLibraryRepository.refreshLibrary(
                     scanHiddenFiles = prefs.scanHiddenFiles,
                     scanNoMediaFolders = prefs.scanNoMediaFolders,
+                    canPruneMissingLocalFiles = hasStoragePermissionState.value && !isPartialPermissionState.value,
                 )
                 if (!silent) {
                     onToastRequested?.invoke("媒体库已刷新，共 $count 个视频")

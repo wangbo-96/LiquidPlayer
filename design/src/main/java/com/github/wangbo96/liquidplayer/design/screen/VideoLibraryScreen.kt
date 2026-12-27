@@ -92,11 +92,13 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -346,6 +348,9 @@ data class VideoLibraryCallbacks(
     val onSearchActiveChange: (Boolean) -> Unit = {},
     val onSearchQueryChange: (String) -> Unit = {},
     val onToggleRecentExpanded: () -> Unit = {},
+    val onPlayRecentVideo: ((video: VideoItemUi, queue: List<VideoItemUi>) -> Unit)? = null,
+    val onRemoveRecentPlay: (mediaKey: String) -> Unit = {},
+    val onClearRecentPlays: () -> Unit = {},
     val onRefresh: () -> Unit = {},
     val onRequestStoragePermission: () -> Unit = {},
     val onOpenPrivateVault: () -> Unit = {},
@@ -853,6 +858,72 @@ fun VideoLibraryScreen(
         else -> null
     }
 
+    // 弹出「最近播放」单条记录操作底抽屉（仅移除历史，绝不误删本地视频文件）
+    fun openRecentPlayActionsSheet(recent: RecentPlayUi) {
+        val video = recent.video
+        val isLocalLibraryVideo = state.videos.any { it.mediaKey == video.mediaKey }
+        val subtitle = if (recent.lastPositionMs > 0L && video.durationMs > 0L) {
+            "已观看 ${formatDurationMs(recent.lastPositionMs)} / ${formatDurationMs(video.durationMs)}"
+        } else if (video.durationMs > 0L) {
+            formatDurationMs(video.durationMs)
+        } else {
+            null
+        }
+        val playRecent = callbacks.onPlayRecentVideo ?: callbacks.onPlayVideo
+        modalHost.showBottomSheet(
+            title = video.title,
+            subtitle = subtitle,
+        ) { dismiss ->
+            VideoActionRow(
+                icon = Icons.Rounded.PlayArrow,
+                label = if (recent.lastPositionMs > 0L) {
+                    liquidText("继续播放", "Resume Playback")
+                } else {
+                    liquidText("立即播放", "Play Now")
+                },
+                onClick = {
+                    dismiss()
+                    playRecent(video, state.videos)
+                },
+            )
+            if (isLocalLibraryVideo) {
+                VideoActionRow(
+                    icon = Icons.Rounded.Headphones,
+                    label = liquidText("后台听音播放", "Play as Background Audio"),
+                    onClick = {
+                        dismiss()
+                        callbacks.onPlayInBackgroundAudio(video)
+                    },
+                )
+            }
+            LiquidGlassDivider(horizontalPadding = 4.dp, modifier = Modifier.padding(vertical = 4.dp))
+            VideoActionRow(
+                icon = Icons.Rounded.DeleteOutline,
+                label = liquidText("从最近播放移除", "Remove from Recent Plays"),
+                danger = true,
+                onClick = {
+                    dismiss()
+                    callbacks.onRemoveRecentPlay(video.mediaKey)
+                },
+            )
+        }
+    }
+
+    fun confirmClearRecentPlays() {
+        coroutineScope.launch {
+            val confirm = modalHost.showAlert(
+                title = "清空最近播放",
+                message = "将清空全部最近播放记录与断点续播进度，不会删除本地视频文件，也不影响私密保险箱。",
+                confirmLabel = "清空",
+                dismissLabel = "取消",
+                destructiveConfirm = true,
+            )
+            if (confirm == LiquidAlertResult.Confirmed) {
+                callbacks.onClearRecentPlays()
+            }
+        }
+    }
+
     // 弹出视频操作 RegularThick 底抽屉（内部行严守零 Glass-on-Glass）
     fun openVideoActionsSheet(video: VideoItemUi, activeQueue: List<VideoItemUi>, playlistIdContext: Long? = null) {
         val actionTitle = video.title
@@ -1117,6 +1188,11 @@ fun VideoLibraryScreen(
                         thumbnailContent = thumbnailContent,
                         onToggleRecentExpanded = callbacks.onToggleRecentExpanded,
                         onPlayVideo = { video -> callbacks.onPlayVideo(video, state.videos) },
+                        onPlayRecentVideo = { video ->
+                            (callbacks.onPlayRecentVideo ?: callbacks.onPlayVideo)(video, state.videos)
+                        },
+                        onRecentLongClick = ::openRecentPlayActionsSheet,
+                        onClearRecentPlays = ::confirmClearRecentPlays,
                         onVideoMore = { video -> openVideoActionsSheet(video, state.videos) },
                         onToggleSelect = { video -> toggleSelect(video.mediaKey) },
                         onEnterSelectionMode = ::enterSelectionMode,
@@ -1148,6 +1224,11 @@ fun VideoLibraryScreen(
                                     thumbnailContent = thumbnailContent,
                                     onToggleRecentExpanded = callbacks.onToggleRecentExpanded,
                                     onPlayVideo = { video -> callbacks.onPlayVideo(video, state.videos) },
+                                    onPlayRecentVideo = { video ->
+                                        (callbacks.onPlayRecentVideo ?: callbacks.onPlayVideo)(video, state.videos)
+                                    },
+                                    onRecentLongClick = ::openRecentPlayActionsSheet,
+                                    onClearRecentPlays = ::confirmClearRecentPlays,
                                     onVideoMore = { video -> openVideoActionsSheet(video, state.videos) },
                                     onToggleSelect = { video -> toggleSelect(video.mediaKey) },
                                     onEnterSelectionMode = ::enterSelectionMode,
@@ -1838,6 +1919,9 @@ private fun AllVideosSectionContent(
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
     onToggleRecentExpanded: () -> Unit,
     onPlayVideo: (VideoItemUi) -> Unit,
+    onPlayRecentVideo: (VideoItemUi) -> Unit,
+    onRecentLongClick: (RecentPlayUi) -> Unit,
+    onClearRecentPlays: () -> Unit,
     onVideoMore: (VideoItemUi) -> Unit,
     onToggleSelect: (VideoItemUi) -> Unit,
     onEnterSelectionMode: () -> Unit,
@@ -1900,8 +1984,11 @@ private fun AllVideosSectionContent(
                     CollapsibleRecentPlaysSection(
                         recentPlays = state.recentPlays,
                         expanded = state.recentSectionExpanded,
+                        selectionMode = selectionMode,
                         onToggleExpanded = onToggleRecentExpanded,
-                        onPlay = onPlayVideo,
+                        onClearAll = onClearRecentPlays,
+                        onPlay = onPlayRecentVideo,
+                        onLongClick = onRecentLongClick,
                         thumbnailContent = thumbnailContent,
                     )
                 }
@@ -1949,8 +2036,11 @@ private fun AllVideosSectionContent(
                     CollapsibleRecentPlaysSection(
                         recentPlays = state.recentPlays,
                         expanded = state.recentSectionExpanded,
+                        selectionMode = selectionMode,
                         onToggleExpanded = onToggleRecentExpanded,
-                        onPlay = onPlayVideo,
+                        onClearAll = onClearRecentPlays,
+                        onPlay = onPlayRecentVideo,
+                        onLongClick = onRecentLongClick,
                         thumbnailContent = thumbnailContent,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
@@ -1976,51 +2066,100 @@ private fun AllVideosSectionContent(
 }
 
 /**
- * 纯净无框「最近播放」12dp 圆角海报横条（支持折叠状态记忆）。
+ * 纯净无框「最近播放」12dp 圆角海报横条（支持折叠状态记忆、长按单条移出与标题栏一键清空）。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CollapsibleRecentPlaysSection(
     recentPlays: List<RecentPlayUi>,
     expanded: Boolean,
+    selectionMode: Boolean,
     onToggleExpanded: () -> Unit,
+    onClearAll: () -> Unit,
     onPlay: (VideoItemUi) -> Unit,
+    onLongClick: (RecentPlayUi) -> Unit,
     thumbnailContent: (@Composable (uri: String?, modifier: Modifier) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = LiquidPlayerTheme.colors
+    val haptic = LocalHapticFeedback.current
     Column(modifier = modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(ContinuousRoundedCornerShape(10.dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onToggleExpanded,
-                )
-                .padding(horizontal = 2.dp, vertical = 6.dp),
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.History,
-                contentDescription = null,
-                tint = colors.textSecondary,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = liquidText("最近播放", "Recent Plays"),
-                color = colors.textPrimary,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = colors.textSecondary,
-                modifier = Modifier.size(20.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(ContinuousRoundedCornerShape(10.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onToggleExpanded,
+                    )
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = liquidText("最近播放", "Recent Plays"),
+                    color = colors.textPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (expanded && recentPlays.isNotEmpty() && !selectionMode) {
+                val clearInteraction = remember { MutableInteractionSource() }
+                val clearShape = remember { ContinuousRoundedCornerShape(8.dp) }
+                Text(
+                    text = liquidText("清空", "Clear"),
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(clearShape)
+                        .liquidPressHighlight(clearInteraction, clearShape)
+                        .clickable(
+                            role = Role.Button,
+                            interactionSource = clearInteraction,
+                            indication = null,
+                            onClick = onClearAll,
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .clip(ContinuousRoundedCornerShape(8.dp))
+                    .clickable(
+                        role = Role.Button,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onToggleExpanded,
+                    )
+                    .padding(4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) {
+                        liquidText("收起最近播放", "Collapse Recent Plays")
+                    } else {
+                        liquidText("展开最近播放", "Expand Recent Plays")
+                    },
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
 
         AnimatedVisibility(visible = expanded) {
@@ -2035,11 +2174,19 @@ private fun CollapsibleRecentPlaysSection(
                         modifier = Modifier
                             .width(156.dp)
                             .liquidPressHighlight(interactionSource, itemShape)
-                            .clickable(
+                            .combinedClickable(
                                 role = Role.Button,
                                 interactionSource = interactionSource,
                                 indication = null,
                                 onClick = { onPlay(recent.video) },
+                                onLongClick = if (!selectionMode) {
+                                    {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onLongClick(recent)
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                             .padding(bottom = 2.dp),
                     ) {
